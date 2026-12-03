@@ -69,7 +69,8 @@ data class ProductItem(
     val actualQty: Int = 0,
     val delivrdqty: Int = 0,
     val linenum: Int = 0,
-    val qttytrans: Int = 0
+    val qttytrans: Int = 0,
+    val backorder: Int = 0
 )
 
 class ProductItemDeserializer : JsonDeserializer<ProductItem> {
@@ -109,7 +110,8 @@ class ProductItemDeserializer : JsonDeserializer<ProductItem> {
             actualQty = getInt(0, "actualQty", "ActualQty", "OnHand", "onhand", "Stock", "stock"),
             delivrdqty = getInt(0, "delivrdqty", "DelivrdQty", "DelivQty", "delivqty"),
             linenum = getInt(0, "linenum", "LineNum", "lineNum"),
-            qttytrans = getInt(0, "qttytrans", "QttyTrans", "qttyTrans")
+            qttytrans = getInt(0, "qttytrans", "QttyTrans", "qttyTrans"),
+            backorder = getInt(0, "backorder", "Backorder", "BackOrder", "backOrder")
         )
     }
 }

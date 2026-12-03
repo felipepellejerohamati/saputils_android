@@ -1,11 +1,14 @@
 package com.serviall.saputils.ui.atencionmeson
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -34,15 +37,24 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -53,8 +65,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.serviall.saputils.apicalls.ServicioAPI
@@ -177,13 +187,35 @@ fun AtencionMesonScreen(
         }
     }
 
-    val triggerAddReservationCamera = {
-        isTakingPhoto = true
-        try {
-            cameraLauncher.launch(photoUri)
-        } catch (e: Exception) {
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            isTakingPhoto = true
+            try {
+                cameraLauncher.launch(photoUri)
+            } catch (e: Exception) {
+                isTakingPhoto = false
+                Toast.makeText(context, "Error al abrir la cámara: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        } else {
             isTakingPhoto = false
-            Toast.makeText(context, "Error al abrir la cámara: ${e.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "Se requiere permiso de cámara para capturar la foto", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val triggerAddReservationCamera = {
+        val permissionCheck = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+        if (permissionCheck == PackageManager.PERMISSION_GRANTED) {
+            isTakingPhoto = true
+            try {
+                cameraLauncher.launch(photoUri)
+            } catch (e: Exception) {
+                isTakingPhoto = false
+                Toast.makeText(context, "Error al abrir la cámara: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -455,7 +487,7 @@ fun AtencionMesonScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(text = "Avance de completado", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(text = String.format(Locale.getDefault(), "%.2f%%", item.completado), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text(text = String.format(Locale.US, "%.2f%%", item.completado), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
                                     LinearProgressIndicator(
                                         progress = { (item.completado / 100.0).toFloat() },
@@ -509,7 +541,7 @@ fun CargarReservaEditScreen(
     // Preloaded requested quantities per group
     val groupTargetQuantities = remember(item.products) {
         item.products.groupBy { it.code.ifBlank { it.substitute } }.mapValues { (_, options) ->
-            options.maxOfOrNull { it.expectedQty } ?: 1
+            options.sumOf { it.expectedQty }
         }
     }
 
@@ -527,7 +559,7 @@ fun CargarReservaEditScreen(
     val groupedEditProducts = remember(editableItem.products) {
         editableItem.products.groupBy { it.code.ifBlank { it.substitute } }.map { (cKey, options) ->
             val groupName = options.firstOrNull { it.name.isNotBlank() }?.name ?: options.first().substitute.ifBlank { cKey }
-            val targetQty = groupTargetQuantities[cKey] ?: (options.maxOfOrNull { it.expectedQty } ?: 1)
+            val targetQty = groupTargetQuantities[cKey] ?: options.sumOf { it.expectedQty }
             ProductGroup(
                 codeKey = cKey,
                 name = groupName,
@@ -1203,6 +1235,8 @@ fun AtencionMesonDetailScreen(
     var currentProducts by remember(item) { mutableStateOf(item.products) }
     var groupToEditQty by remember { mutableStateOf<ProductGroup?>(null) }
     var showConfirmarEntregaScreen by remember { mutableStateOf(false) }
+    var showQuiebresDecisionScreen by remember { mutableStateOf(false) }
+    var vuelveARetirarMap by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
 
     fun itemKey(p: ProductItem): String = "${p.code.trim()}_${p.substitute.trim()}_${p.linenum}"
 
@@ -1214,28 +1248,52 @@ fun AtencionMesonDetailScreen(
         }
     }
 
+    val groupedProducts = remember(currentProducts) {
+        currentProducts.groupBy { it.substitute.ifBlank { it.code } }.map { (subKey, options) ->
+            val groupName = options.firstOrNull { it.name.isNotBlank() }?.name ?: options.first().code
+            val sumExpected = options.sumOf { it.expectedQty }
+            ProductGroup(
+                codeKey = subKey,
+                name = groupName,
+                expectedQty = sumExpected,
+                options = options
+            )
+        }
+    }
+
+    if (showQuiebresDecisionScreen) {
+        val linesWithQuiebre = groupedProducts.filter { g ->
+            val deliveredPrev = g.options.sumOf { it.delivrdqty }
+            val deliveredNow = g.options.sumOf { productQuantities[itemKey(it)] ?: 0 }
+            (deliveredPrev + deliveredNow) < g.expectedQty
+        }
+
+        QuiebresDecisionScreen(
+            linesWithQuiebre = linesWithQuiebre,
+            productQuantities = productQuantities,
+            vuelveARetirarMap = vuelveARetirarMap,
+            onOptionChanged = { groupKey, vuelveARetirar ->
+                vuelveARetirarMap = vuelveARetirarMap + (groupKey to vuelveARetirar)
+            },
+            onDismiss = { showQuiebresDecisionScreen = false },
+            onContinueToSignature = {
+                showQuiebresDecisionScreen = false
+                showConfirmarEntregaScreen = true
+            }
+        )
+        return
+    }
+
     if (showConfirmarEntregaScreen) {
         ConfirmarEntregaScreen(
             item = item.copy(products = currentProducts),
             activeWarehouse = activeWarehouse,
             productQuantities = productQuantities,
+            vuelveARetirarMap = vuelveARetirarMap,
             onDismiss = { showConfirmarEntregaScreen = false },
             onDeliverConfirmed = onDeliverConfirmed
         )
         return
-    }
-
-    val groupedProducts = remember(currentProducts) {
-        currentProducts.groupBy { it.substitute.ifBlank { it.code } }.map { (subKey, options) ->
-            val groupName = options.firstOrNull { it.name.isNotBlank() }?.name ?: options.first().code
-            val maxExpected = options.maxOfOrNull { it.expectedQty } ?: 1
-            ProductGroup(
-                codeKey = subKey,
-                name = groupName,
-                expectedQty = maxExpected,
-                options = options
-            )
-        }
     }
 
     val expandedGroups = remember { mutableStateMapOf<String, Boolean>() }
@@ -1726,14 +1784,27 @@ fun AtencionMesonDetailScreen(
                 }
             }
 
-            // Bottom Confirm Button -> opens ConfirmarEntregaScreen
+            // Bottom Confirm Button -> opens QuiebresDecisionScreen or ConfirmarEntregaScreen
             Button(
                 onClick = {
                     val totalUnitsThisSession = currentProducts.sumOf { productQuantities[itemKey(it)] ?: 0 }
                     if (totalUnitsThisSession <= 0) {
                         Toast.makeText(context, "Seleccione al menos 1 unidad para entregar", Toast.LENGTH_SHORT).show()
                     } else {
-                        showConfirmarEntregaScreen = true
+                        val linesWithQuiebre = groupedProducts.filter { g ->
+                            val deliveredPrev = g.options.sumOf { it.delivrdqty }
+                            val deliveredNow = g.options.sumOf { productQuantities[itemKey(it)] ?: 0 }
+                            (deliveredPrev + deliveredNow) < g.expectedQty
+                        }
+
+                        if (linesWithQuiebre.isNotEmpty()) {
+                            val initialMap = linesWithQuiebre.associate { it.codeKey to true }
+                            vuelveARetirarMap = initialMap
+                            showQuiebresDecisionScreen = true
+                        } else {
+                            vuelveARetirarMap = emptyMap()
+                            showConfirmarEntregaScreen = true
+                        }
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = ServialRed),
@@ -1752,10 +1823,10 @@ fun AtencionMesonDetailScreen(
 
 @Composable
 private fun SignatureCanvas(
-    paths: SnapshotStateList<Path>,
+    paths: SnapshotStateList<List<Offset>>,
     modifier: Modifier = Modifier
 ) {
-    var currentPath by remember { mutableStateOf<Path?>(null) }
+    var currentPathPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
 
     Box(
         modifier = modifier
@@ -1764,58 +1835,143 @@ private fun SignatureCanvas(
             .border(BorderStroke(1.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)), RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center
     ) {
-        if (paths.isEmpty() && currentPath == null) {
-            Text(
-                text = "Firme aquí con el dedo",
-                fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-            )
-        }
-
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { offset ->
-                            val p = Path().apply { moveTo(offset.x, offset.y) }
-                            currentPath = p
-                            paths.add(p)
+                            currentPathPoints = listOf(offset)
                         },
                         onDrag = { change, _ ->
                             change.consume()
-                            currentPath?.lineTo(change.position.x, change.position.y)
-                            val lastIdx = paths.lastIndex
-                            if (lastIdx >= 0) {
-                                val p = paths[lastIdx]
-                                paths[lastIdx] = Path().apply { addPath(p) }
-                            }
+                            currentPathPoints = currentPathPoints + change.position
                         },
                         onDragEnd = {
-                            currentPath = null
+                            if (currentPathPoints.isNotEmpty()) {
+                                paths.add(currentPathPoints)
+                            }
+                            currentPathPoints = emptyList()
+                        },
+                        onDragCancel = {
+                            currentPathPoints = emptyList()
                         }
                     )
                 }
         ) {
-            paths.forEach { path ->
-                drawPath(
-                    path = path,
-                    color = ServialRed,
-                    style = Stroke(width = 6f)
-                )
+            val widthPx = size.width
+            val heightPx = size.height
+
+            // 1. Línea de firma (Dashed signature baseline)
+            val lineY = heightPx * 0.75f
+            val startX = widthPx * 0.08f
+            val endX = widthPx * 0.92f
+            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+
+            drawLine(
+                color = Color.LightGray.copy(alpha = 0.8f),
+                start = Offset(startX, lineY),
+                end = Offset(endX, lineY),
+                strokeWidth = 2f,
+                pathEffect = dashEffect
+            )
+
+            // Marcador "X" al inicio de la línea de firma
+            val xSize = 8f
+            val xCenterX = startX + 12f
+            val xCenterY = lineY - 12f
+            drawLine(
+                color = Color.LightGray.copy(alpha = 0.8f),
+                start = Offset(xCenterX - xSize, xCenterY - xSize),
+                end = Offset(xCenterX + xSize, xCenterY + xSize),
+                strokeWidth = 2.5f
+            )
+            drawLine(
+                color = Color.LightGray.copy(alpha = 0.8f),
+                start = Offset(xCenterX - xSize, xCenterY + xSize),
+                end = Offset(xCenterX + xSize, xCenterY - xSize),
+                strokeWidth = 2.5f
+            )
+
+            // 2. Trazo de firma
+            val strokeStyle = Stroke(
+                width = 5.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+
+            val drawStroke: (List<Offset>) -> Unit = { points ->
+                if (points.size == 1) {
+                    drawCircle(
+                        color = ServialRed,
+                        radius = 2.5.dp.toPx(),
+                        center = points[0]
+                    )
+                } else if (points.size > 1) {
+                    val p = Path().apply {
+                        moveTo(points[0].x, points[0].y)
+                        for (i in 1 until points.size) {
+                            lineTo(points[i].x, points[i].y)
+                        }
+                    }
+                    drawPath(
+                        path = p,
+                        color = ServialRed,
+                        style = strokeStyle
+                    )
+                }
             }
+
+            paths.forEach { points -> drawStroke(points) }
+            if (currentPathPoints.isNotEmpty()) {
+                drawStroke(currentPathPoints)
+            }
+        }
+
+        if (paths.isEmpty() && currentPathPoints.isEmpty()) {
+            Text(
+                text = "Firme aquí con el dedo",
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+            )
         }
     }
 }
 
-private fun generateSignatureBase64(paths: List<Path>, widthPx: Int, heightPx: Int): String? {
+private fun generateSignatureBase64(paths: List<List<Offset>>, widthPx: Int, heightPx: Int): String? {
     if (paths.isEmpty()) return null
     val w = if (widthPx > 0) widthPx else 600
     val h = if (heightPx > 0) heightPx else 300
     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = android.graphics.Canvas(bitmap)
     canvas.drawColor(android.graphics.Color.WHITE)
-    val paint = android.graphics.Paint().apply {
+
+    // Línea guía de firma en bitmap
+    val lineY = h * 0.75f
+    val startX = w * 0.08f
+    val endX = w * 0.92f
+    val linePaint = android.graphics.Paint().apply {
+        color = android.graphics.Color.LTGRAY
+        style = android.graphics.Paint.Style.STROKE
+        strokeWidth = 2f
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(12f, 8f), 0f)
+        isAntiAlias = true
+    }
+    canvas.drawLine(startX, lineY, endX, lineY, linePaint)
+
+    val xSize = 8f
+    val xCenterX = startX + 12f
+    val xCenterY = lineY - 12f
+    val xPaint = android.graphics.Paint().apply {
+        color = android.graphics.Color.LTGRAY
+        style = android.graphics.Paint.Style.STROKE
+        strokeWidth = 2.5f
+        isAntiAlias = true
+    }
+    canvas.drawLine(xCenterX - xSize, xCenterY - xSize, xCenterX + xSize, xCenterY + xSize, xPaint)
+    canvas.drawLine(xCenterX - xSize, xCenterY + xSize, xCenterX + xSize, xCenterY - xSize, xPaint)
+
+    val strokePaint = android.graphics.Paint().apply {
         color = android.graphics.Color.rgb(220, 38, 38)
         style = android.graphics.Paint.Style.STROKE
         strokeWidth = 6f
@@ -1823,8 +1979,24 @@ private fun generateSignatureBase64(paths: List<Path>, widthPx: Int, heightPx: I
         strokeJoin = android.graphics.Paint.Join.ROUND
         strokeCap = android.graphics.Paint.Cap.ROUND
     }
-    paths.forEach { path ->
-        canvas.drawPath(path.asAndroidPath(), paint)
+    val fillPaint = android.graphics.Paint().apply {
+        color = android.graphics.Color.rgb(220, 38, 38)
+        style = android.graphics.Paint.Style.FILL
+        isAntiAlias = true
+    }
+
+    paths.forEach { points ->
+        if (points.size == 1) {
+            canvas.drawCircle(points[0].x, points[0].y, 3f, fillPaint)
+        } else if (points.size > 1) {
+            val path = android.graphics.Path().apply {
+                moveTo(points[0].x, points[0].y)
+                for (i in 1 until points.size) {
+                    lineTo(points[i].x, points[i].y)
+                }
+            }
+            canvas.drawPath(path, strokePaint)
+        }
     }
     val stream = ByteArrayOutputStream()
     bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
@@ -1832,10 +2004,298 @@ private fun generateSignatureBase64(paths: List<Path>, widthPx: Int, heightPx: I
 }
 
 @Composable
+private fun QuiebresDecisionScreen(
+    linesWithQuiebre: List<ProductGroup>,
+    productQuantities: Map<String, Int>,
+    vuelveARetirarMap: Map<String, Boolean>,
+    onOptionChanged: (groupKey: String, vuelveARetirar: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    onContinueToSignature: () -> Unit
+) {
+    val isDarkTheme = isSystemInDarkTheme()
+    fun itemKey(p: ProductItem): String = "${p.code.trim()}_${p.substitute.trim()}_${p.linenum}"
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize()
+        ) {
+            // Top Drag Handle Bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp, bottom = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.outlineVariant)
+                )
+            }
+
+            // Header Title & Subtitle
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+            ) {
+                val linesCount = linesWithQuiebre.size
+                Text(
+                    text = "$linesCount ${if (linesCount == 1) "línea queda" else "líneas quedan"} sin entregar",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Pregúntale al usuario si vuelve a retirarlas.",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // Scrollable Content
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // List of Cards for lines with quiebre
+                linesWithQuiebre.forEach { group ->
+                    val deliveredPrev = group.options.sumOf { it.delivrdqty }
+                    val deliveredNow = group.options.sumOf { productQuantities[itemKey(it)] ?: 0 }
+                    val totalDelivered = deliveredPrev + deliveredNow
+                    val saldo = (group.expectedQty - totalDelivered).coerceAtLeast(0)
+                    val isPartial = totalDelivered > 0
+                    val groupKey = group.codeKey
+                    val isVuelveARetirar = vuelveARetirarMap[groupKey] ?: true
+
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            // Title & saldo quantity
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = group.name + if (isPartial) " · saldo" else "",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                Text(
+                                    text = "$saldo",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            // Motivo
+                            val motivoText = if (isPartial) {
+                                "Motivo: stock parcial (se entregan $totalDelivered de ${group.expectedQty})"
+                            } else {
+                                "Motivo: quiebre de stock"
+                            }
+                            Text(
+                                text = motivoText,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            // Toggle Buttons Row
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                // Button 1: Vuelve a retirar
+                                Surface(
+                                    onClick = { onOptionChanged(groupKey, true) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isVuelveARetirar) {
+                                        if (isDarkTheme) Color(0xFF1E3A8A) else Color(0xFFEFF6FF)
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    border = if (isVuelveARetirar) {
+                                        BorderStroke(1.5.dp, Color(0xFF2563EB))
+                                    } else {
+                                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        Text(
+                                            text = "Vuelve a retirar",
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isVuelveARetirar) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isVuelveARetirar) {
+                                                if (isDarkTheme) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                }
+
+                                // Button 2: No confirma
+                                Surface(
+                                    onClick = { onOptionChanged(groupKey, false) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (!isVuelveARetirar) {
+                                        if (isDarkTheme) Color(0xFF374151) else Color(0xFFF3F4F6)
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    border = if (!isVuelveARetirar) {
+                                        BorderStroke(1.5.dp, if (isDarkTheme) Color(0xFF6B7280) else Color(0xFF374151))
+                                    } else {
+                                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        Text(
+                                            text = "No confirma",
+                                            fontSize = 13.sp,
+                                            fontWeight = if (!isVuelveARetirar) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (!isVuelveARetirar) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Info Banner Card (Light Blue Card)
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isDarkTheme) Color(0xFF1E293B) else Color(0xFFEFF6FF)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)) {
+                                    append("Vuelve a retirar: ")
+                                }
+                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                    append("la línea queda en una OV pendiente.")
+                                }
+                            },
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)) {
+                                    append("No confirma: ")
+                                }
+                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                    append("la línea sigue en la reserva, sin OV. Queda registrado que el usuario se presentó y no pudo retirar, con el motivo.")
+                                }
+                            },
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "El quiebre gatilla la reposición. No tienes que hacer nada más.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            // Bottom Navigation Buttons
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                ) {
+                    Text(
+                        text = "Volver",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                Button(
+                    onClick = onContinueToSignature,
+                    colors = ButtonDefaults.buttonColors(containerColor = ServialRed),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1.5f)
+                        .height(50.dp)
+                ) {
+                    Text(
+                        text = "Continuar a firma",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun ConfirmarEntregaScreen(
     item: ServialItem,
     activeWarehouse: String,
     productQuantities: Map<String, Int>,
+    vuelveARetirarMap: Map<String, Boolean> = emptyMap(),
     onDismiss: () -> Unit,
     onDeliverConfirmed: (ServialItem, String, String) -> Unit
 ) {
@@ -1852,7 +2312,7 @@ fun ConfirmarEntregaScreen(
     var isDelivering by remember { mutableStateOf(false) }
     var isDetailExpanded by remember { mutableStateOf(false) }
 
-    val signaturePaths = remember { mutableStateListOf<Path>() }
+    val signaturePaths = remember { mutableStateListOf<List<Offset>>() }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
 
     val photoFile = remember { File.createTempFile("delivery_proof_", ".jpg", context.cacheDir) }
@@ -1880,14 +2340,41 @@ fun ConfirmarEntregaScreen(
         }
     }
 
+    val photoPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            try {
+                photoLauncher.launch(photoUri)
+            } catch (e: Exception) {
+                Toast.makeText(context, "Error al abrir cámara: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, "Se requiere permiso de cámara para adjuntar la foto", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val launchCameraWithPermission = {
+        val permissionCheck = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+        if (permissionCheck == PackageManager.PERMISSION_GRANTED) {
+            try {
+                photoLauncher.launch(photoUri)
+            } catch (e: Exception) {
+                Toast.makeText(context, "Error al abrir cámara: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            photoPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
     val groupedProducts = remember(item.products) {
         item.products.groupBy { it.substitute.ifBlank { it.code } }.map { (subKey, options) ->
             val groupName = options.firstOrNull { it.name.isNotBlank() }?.name ?: options.first().code
-            val maxExpected = options.maxOfOrNull { it.expectedQty } ?: 1
+            val sumExpected = options.sumOf { it.expectedQty }
             ProductGroup(
                 codeKey = subKey,
                 name = groupName,
-                expectedQty = maxExpected,
+                expectedQty = sumExpected,
                 options = options
             )
         }
@@ -2139,11 +2626,7 @@ fun ConfirmarEntregaScreen(
 
                         OutlinedButton(
                             onClick = {
-                                try {
-                                    photoLauncher.launch(photoUri)
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, "Error al abrir cámara: ${e.message}", Toast.LENGTH_SHORT).show()
-                                }
+                                launchCameraWithPermission()
                             },
                             shape = RoundedCornerShape(10.dp)
                         ) {
@@ -2274,7 +2757,17 @@ fun ConfirmarEntregaScreen(
                         val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
                         val updatedProducts = item.products.map { p ->
                             val qty = productQuantities[itemKey(p)] ?: 0
-                            p.copy(qttytrans = qty, delivrdqty = p.delivrdqty + qty)
+                            val newDelivrdQty = p.delivrdqty + qty
+                            val diff = (p.expectedQty - newDelivrdQty).coerceAtLeast(0)
+                            val groupKey = p.substitute.ifBlank { p.code }
+                            val isVuelveARetirar = vuelveARetirarMap[groupKey] ?: true
+                            val calculatedBackorder = if (isVuelveARetirar && diff > 0) diff else 0
+
+                            p.copy(
+                                qttytrans = qty,
+                                delivrdqty = newDelivrdQty,
+                                backorder = calculatedBackorder
+                            )
                         }
                         val updatedItem = item.copy(
                             recipientName = recipientNameInput,
@@ -2512,11 +3005,11 @@ fun SoloVerPedidoScreen(
     val groupedProducts = remember(item.products) {
         item.products.groupBy { it.substitute.ifBlank { it.code } }.map { (subKey, options) ->
             val groupName = options.firstOrNull { it.name.isNotBlank() }?.name ?: options.first().code
-            val maxExpected = options.maxOfOrNull { it.expectedQty } ?: 1
+            val sumExpected = options.sumOf { it.expectedQty }
             ProductGroup(
                 codeKey = subKey,
                 name = groupName,
-                expectedQty = maxExpected,
+                expectedQty = sumExpected,
                 options = options
             )
         }
@@ -2653,7 +3146,7 @@ fun SoloVerPedidoScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "SKU Serviall ${group.codeKey}",
+                                    text = "SKU Cliente ${group.codeKey}",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

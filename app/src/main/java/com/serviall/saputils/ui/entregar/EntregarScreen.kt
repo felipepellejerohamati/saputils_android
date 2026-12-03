@@ -568,7 +568,7 @@ fun SignatureCanvas(
     modifier: Modifier = Modifier
 ) {
     val paths = remember { mutableStateListOf<List<androidx.compose.ui.geometry.Offset>>() }
-    var currentPath by remember { mutableStateOf<MutableList<androidx.compose.ui.geometry.Offset>?>(null) }
+    var currentPathPoints by remember { mutableStateOf<List<androidx.compose.ui.geometry.Offset>>(emptyList()) }
 
     Column(modifier = modifier) {
         Box(
@@ -576,64 +576,95 @@ fun SignatureCanvas(
                 .fillMaxWidth()
                 .height(150.dp)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                .background(Color.White, RoundedCornerShape(12.dp))
                 .pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { offset ->
-                            currentPath = mutableListOf(offset)
+                            currentPathPoints = listOf(offset)
                         },
                         onDrag = { change, _ ->
                             change.consume()
-                            currentPath?.let { path ->
-                                path.add(change.position)
-                            }
+                            currentPathPoints = currentPathPoints + change.position
                         },
                         onDragEnd = {
-                            currentPath?.let { path ->
-                                if (path.isNotEmpty()) {
-                                    paths.add(path.toList())
-                                    currentPath = null
-                                    onSignatureChanged(generateSignatureBase64(paths))
-                                }
+                            if (currentPathPoints.isNotEmpty()) {
+                                paths.add(currentPathPoints)
+                                onSignatureChanged(generateSignatureBase64(paths))
                             }
+                            currentPathPoints = emptyList()
                         },
                         onDragCancel = {
-                            currentPath = null
+                            currentPathPoints = emptyList()
                         }
                     )
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
-                    width = 3.dp.toPx(),
+                val widthPx = size.width
+                val heightPx = size.height
+
+                // Línea de firma (Dashed signature baseline)
+                val lineY = heightPx * 0.75f
+                val startX = widthPx * 0.08f
+                val endX = widthPx * 0.92f
+                val dashEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+
+                drawLine(
+                    color = Color.LightGray.copy(alpha = 0.8f),
+                    start = androidx.compose.ui.geometry.Offset(startX, lineY),
+                    end = androidx.compose.ui.geometry.Offset(endX, lineY),
+                    strokeWidth = 2f,
+                    pathEffect = dashEffect
+                )
+
+                // Marcador "X"
+                val xSize = 8f
+                val xCenterX = startX + 12f
+                val xCenterY = lineY - 12f
+                drawLine(
+                    color = Color.LightGray.copy(alpha = 0.8f),
+                    start = androidx.compose.ui.geometry.Offset(xCenterX - xSize, xCenterY - xSize),
+                    end = androidx.compose.ui.geometry.Offset(xCenterX + xSize, xCenterY + xSize),
+                    strokeWidth = 2.5f
+                )
+                drawLine(
+                    color = Color.LightGray.copy(alpha = 0.8f),
+                    start = androidx.compose.ui.geometry.Offset(xCenterX - xSize, xCenterY + xSize),
+                    end = androidx.compose.ui.geometry.Offset(xCenterX + xSize, xCenterY - xSize),
+                    strokeWidth = 2.5f
+                )
+
+                val strokeStyle = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = 4.dp.toPx(),
                     cap = androidx.compose.ui.graphics.StrokeCap.Round,
                     join = androidx.compose.ui.graphics.StrokeJoin.Round
                 )
-                paths.forEach { pathPoints ->
-                    if (pathPoints.size > 1) {
+
+                val drawStroke: (List<androidx.compose.ui.geometry.Offset>) -> Unit = { points ->
+                    if (points.size == 1) {
+                        drawCircle(
+                            color = Color.Black,
+                            radius = 2.dp.toPx(),
+                            center = points[0]
+                        )
+                    } else if (points.size > 1) {
                         val composePath = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(pathPoints.first().x, pathPoints.first().y)
-                            for (i in 1 until pathPoints.size) {
-                                lineTo(pathPoints[i].x, pathPoints[i].y)
+                            moveTo(points[0].x, points[0].y)
+                            for (i in 1 until points.size) {
+                                lineTo(points[i].x, points[i].y)
                             }
                         }
-                        drawPath(path = composePath, color = Color.Black, style = stroke)
+                        drawPath(path = composePath, color = Color.Black, style = strokeStyle)
                     }
                 }
-                currentPath?.let { pathPoints ->
-                    if (pathPoints.size > 1) {
-                        val composePath = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(pathPoints.first().x, pathPoints.first().y)
-                            for (i in 1 until pathPoints.size) {
-                                lineTo(pathPoints[i].x, pathPoints[i].y)
-                            }
-                        }
-                        drawPath(path = composePath, color = Color.Black, style = stroke)
-                    }
+
+                paths.forEach { points -> drawStroke(points) }
+                if (currentPathPoints.isNotEmpty()) {
+                    drawStroke(currentPathPoints)
                 }
             }
 
-            if (paths.isEmpty() && currentPath == null) {
+            if (paths.isEmpty() && currentPathPoints.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = "Firme aquí con el dedo o lápiz",
@@ -652,7 +683,7 @@ fun SignatureCanvas(
             TextButton(
                 onClick = {
                     paths.clear()
-                    currentPath = null
+                    currentPathPoints = emptyList()
                     onSignatureChanged(null)
                 }
             ) {

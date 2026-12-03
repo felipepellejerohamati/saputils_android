@@ -1,10 +1,13 @@
 package com.serviall.saputils.ui.reconocer
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -129,6 +132,38 @@ fun ReconocerScreen(
         }
     }
 
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            isScanning = true
+            try {
+                cameraLauncher.launch(photoUri)
+            } catch (e: Exception) {
+                isScanning = false
+                Toast.makeText(context, "Error al abrir la cámara: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            isScanning = false
+            Toast.makeText(context, "Se requiere permiso de cámara para capturar la foto", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val launchCameraWithPermission = {
+        val permissionCheck = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+        if (permissionCheck == PackageManager.PERMISSION_GRANTED) {
+            isScanning = true
+            try {
+                cameraLauncher.launch(photoUri)
+            } catch (e: Exception) {
+                isScanning = false
+                Toast.makeText(context, "Error al abrir la cámara: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -160,13 +195,7 @@ fun ReconocerScreen(
                 ) {
                     Button(
                         onClick = {
-                            isScanning = true
-                            try {
-                                cameraLauncher.launch(photoUri)
-                            } catch (e: Exception) {
-                                isScanning = false
-                                Toast.makeText(context, "Error al abrir la cámara: ${e.message}", Toast.LENGTH_LONG).show()
-                            }
+                            launchCameraWithPermission()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = ServialRed),
                         shape = RoundedCornerShape(16.dp),
