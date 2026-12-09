@@ -91,17 +91,17 @@ fun CameraScanDialog(
             },
             confirmButton = {
                 Button(
-                    onClick = { onFallbackToSimulation() },
+                    onClick = { launcher.launch(Manifest.permission.CAMERA) },
                     colors = ButtonDefaults.buttonColors(containerColor = ServialRed)
                 ) {
-                    Icon(imageVector = Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Usar Simulador / Manual")
+                    Text("Conceder Permiso", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = onDismiss) {
-                    Text("Cancelar")
+                OutlinedButton(
+                    onClick = { onFallbackToSimulation() }
+                ) {
+                    Text("Usar Simulador / Manual", fontWeight = FontWeight.Bold)
                 }
             },
             shape = RoundedCornerShape(20.dp)

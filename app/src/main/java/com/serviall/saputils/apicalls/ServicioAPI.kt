@@ -5,6 +5,7 @@ import com.google.gson.TypeAdapter
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import com.google.gson.stream.JsonWriter
+import com.serviall.saputils.data.ProductItem
 import com.serviall.saputils.data.ServialItem
 import com.serviall.saputils.utils.EscribirLog
 import okhttp3.OkHttpClient
@@ -77,6 +78,21 @@ interface ServicioAPI {
         @Query("whscode") whscode: String,
         @Body imageBody: RequestBody
     ): ServialItem
+
+    @POST("checkBpCode")
+    suspend fun checkBpCode(
+        @Header("Authorization") token: String,
+        @Query("code") code: String,
+        @Query("whscode") whscode: String
+    ): String
+    @POST("getGroupByCliCod")
+    suspend fun getGroupByCliCod(
+        @Header("Authorization") token: String,
+        @Query("code") code: String,
+        @Query("whscode") whscode: String
+    ): List<ProductItem>
+
+
 
     companion object {
         private var servicioAPI: ServicioAPI? = null

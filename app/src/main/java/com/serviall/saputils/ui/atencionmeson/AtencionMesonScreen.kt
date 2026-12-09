@@ -21,14 +21,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LocalShipping
@@ -51,6 +54,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +81,7 @@ import com.serviall.saputils.ui.scanner.CameraScanDialog
 import com.serviall.saputils.ui.theme.ServialRed
 import com.serviall.saputils.utils.get64BaseString
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -84,6 +89,64 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
+
+@Composable
+private fun ModoCargaReservaDialog(
+    onDismiss: () -> Unit,
+    onCamaraSelected: () -> Unit,
+    onManualSelected: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DocumentScanner,
+                    contentDescription = null,
+                    tint = ServialRed
+                )
+                Text(
+                    text = "Cargar Reserva",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        },
+        text = {
+            Text(
+                text = "Seleccione el método para ingresar la reserva:\n\n• Cámara: Captura una foto del pedido para detectar los productos automáticamente.\n• Manual: Ingresa la información y los códigos de producto de forma manual.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onCamaraSelected,
+                colors = ButtonDefaults.buttonColors(containerColor = ServialRed),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(imageVector = Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Cámara", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onManualSelected,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(imageVector = Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Manual", fontWeight = FontWeight.Bold)
+            }
+        },
+        shape = RoundedCornerShape(20.dp)
+    )
+}
 
 @Composable
 fun AtencionMesonScreen(
@@ -187,10 +250,14 @@ fun AtencionMesonScreen(
         }
     }
 
+    var showCameraPermissionDialog by remember { mutableStateOf(false) }
+    var showModoCargaDialog by remember { mutableStateOf(false) }
+
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
+            showCameraPermissionDialog = false
             isTakingPhoto = true
             try {
                 cameraLauncher.launch(photoUri)
@@ -200,7 +267,7 @@ fun AtencionMesonScreen(
             }
         } else {
             isTakingPhoto = false
-            Toast.makeText(context, "Se requiere permiso de cámara para capturar la foto", Toast.LENGTH_LONG).show()
+            showCameraPermissionDialog = true
         }
     }
 
@@ -219,6 +286,24 @@ fun AtencionMesonScreen(
         }
     }
 
+    if (showModoCargaDialog) {
+        ModoCargaReservaDialog(
+            onDismiss = { showModoCargaDialog = false },
+            onCamaraSelected = {
+                showModoCargaDialog = false
+                triggerAddReservationCamera()
+            },
+            onManualSelected = {
+                showModoCargaDialog = false
+                editingReservation = ServialItem(
+                    number = searchQuery.ifBlank { "5181234" },
+                    client = "Cliente General",
+                    products = emptyList()
+                )
+            }
+        )
+    }
+
     val filteredItems = remember(openDocuments, searchQuery, selectedStatusFilter) {
         openDocuments.filter { item ->
             val matchesSearch = searchQuery.isBlank() ||
@@ -233,6 +318,51 @@ fun AtencionMesonScreen(
 
             matchesSearch && matchesStatus
         }
+    }
+
+    if (showCameraPermissionDialog) {
+        AlertDialog(
+            onDismissRequest = { showCameraPermissionDialog = false },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CameraAlt,
+                        contentDescription = null,
+                        tint = ServialRed
+                    )
+                    Text("Permiso de cámara requerido", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                }
+            },
+            text = {
+                Text(
+                    text = "Para cargar la reserva mediante una foto del pedido, la aplicación requiere permiso de acceso a la cámara. Por favor presione 'Conceder Permiso' para habilitarla.",
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ServialRed),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Conceder Permiso", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { showCameraPermissionDialog = false },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Cancelar", fontWeight = FontWeight.Bold)
+                }
+            },
+            shape = RoundedCornerShape(20.dp)
+        )
     }
 
     if (editingReservation != null) {
@@ -411,7 +541,7 @@ fun AtencionMesonScreen(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Button(
-                                onClick = { triggerAddReservationCamera() },
+                                onClick = { showModoCargaDialog = true },
                                 colors = ButtonDefaults.buttonColors(containerColor = ServialRed),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth().height(48.dp)
@@ -527,6 +657,108 @@ private data class ProductGroup(
 )
 
 @Composable
+private fun CambiarCantidadDialog(
+    initialQty: Int,
+    title: String = "Cambiar cantidad solicitada",
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit
+) {
+    var qtyText by remember { mutableStateOf(initialQty.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = title,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Ingrese la nueva cantidad solicitada para la reserva:",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val current = qtyText.toIntOrNull() ?: 1
+                            if (current > 1) qtyText = (current - 1).toString()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(48.dp),
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text("-", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedTextField(
+                        value = qtyText,
+                        onValueChange = { input ->
+                            if (input.isEmpty() || input.all { it.isDigit() }) {
+                                qtyText = input
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = TextStyle(
+                            textAlign = TextAlign.Center,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            val current = qtyText.toIntOrNull() ?: 0
+                            qtyText = (current + 1).toString()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(48.dp),
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text("+", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val finalQty = qtyText.toIntOrNull() ?: initialQty
+                    onConfirm(finalQty.coerceAtLeast(1))
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = ServialRed),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Guardar", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Cancelar", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
 fun CargarReservaEditScreen(
     item: ServialItem,
     activeWarehouse: String,
@@ -539,24 +771,119 @@ fun CargarReservaEditScreen(
     var isSaving by remember { mutableStateOf(false) }
 
     // Preloaded requested quantities per group
-    val groupTargetQuantities = remember(item.products) {
-        item.products.groupBy { it.code.ifBlank { it.substitute } }.mapValues { (_, options) ->
-            options.sumOf { it.expectedQty }
-        }
+    var groupTargetQuantities by remember(item.products) {
+        mutableStateOf(
+            item.products.groupBy { it.code.ifBlank { it.substitute } }.mapValues { (_, options) ->
+                options.sumOf { it.expectedQty }
+            }
+        )
     }
+    var groupToEditQty by remember { mutableStateOf<ProductGroup?>(null) }
 
     // Initialize all substitute alternatives with selected quantity = 0
     val initialProductsWithZeroQty = remember(item) {
-        item.products.map { p -> p.copy(expectedQty = 0) }
+        item.products.map { p -> p.copy(expectedQty = 0, qttytrans = 0) }
     }
 
     var editableItem by remember(item) { mutableStateOf(item.copy(products = initialProductsWithZeroQty)) }
-    var pickupUser by remember { mutableStateOf("") }
-    var newSkuInput by remember { mutableStateOf("") }
+    var isCheckingNewSku by remember { mutableStateOf(false) }
+    var lastValidGroupCodes by remember(item) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var checkingGroupKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val currentCode = editableItem.reference.ifBlank { editableItem.number }
 
     fun itemKey(p: ProductItem): String = "${p.code.trim()}_${p.substitute.trim()}_${p.linenum}"
 
-    val groupedEditProducts = remember(editableItem.products) {
+    if (groupToEditQty != null) {
+        val grp = groupToEditQty!!
+        CambiarCantidadDialog(
+            initialQty = grp.expectedQty,
+            title = "Cantidad solicitada - ${grp.name}",
+            onDismiss = { groupToEditQty = null },
+            onConfirm = { newQty ->
+                groupToEditQty = null
+                groupTargetQuantities = groupTargetQuantities + (grp.codeKey to newQty)
+
+                val currentAssignedSum = grp.options.sumOf { it.expectedQty }
+                if (currentAssignedSum > newQty || grp.options.any { it.expectedQty > newQty }) {
+                    val targetKeys = grp.options.map { itemKey(it) }.toSet()
+                    val updatedProducts = editableItem.products.map { p ->
+                        if (itemKey(p) in targetKeys) {
+                            p.copy(expectedQty = 0, qttytrans = 0)
+                        } else {
+                            p
+                        }
+                    }
+                    editableItem = editableItem.copy(products = updatedProducts)
+                }
+            }
+        )
+    }
+
+    fun verifyGroupCode(group: ProductGroup) {
+        val currentGroupCode = group.codeKey.trim()
+        val lastValid = lastValidGroupCodes[group.codeKey] ?: currentGroupCode
+        if (currentGroupCode.isBlank() || checkingGroupKeys.contains(group.codeKey)) return
+
+        checkingGroupKeys = checkingGroupKeys + group.codeKey
+        coroutineScope.launch(Dispatchers.IO) {
+            try {
+                val api = ServicioAPI.getInstance()
+                val base64Auth = "Basic " + get64BaseString("serviall:8400Abn.,")
+                val checkResponse = api.checkBpCode(base64Auth, currentGroupCode, activeWarehouse)
+
+                if (checkResponse.isBlank()) {
+                    val groupItems = api.getGroupByCliCod(base64Auth, currentGroupCode, activeWarehouse)
+
+                    withContext(Dispatchers.Main) {
+                        checkingGroupKeys = checkingGroupKeys - group.codeKey
+                        if (groupItems.isEmpty()) {
+                            Toast.makeText(context, "No existen homólogos para el código $currentGroupCode", Toast.LENGTH_LONG).show()
+                            val targetKeys = group.options.map { itemKey(it) }.toSet()
+                            val revertedProducts = editableItem.products.map { p ->
+                                if (itemKey(p) in targetKeys) {
+                                    p.copy(code = lastValid)
+                                } else {
+                                    p
+                                }
+                            }
+                            editableItem = editableItem.copy(products = revertedProducts)
+                        } else {
+                            lastValidGroupCodes = lastValidGroupCodes + (group.codeKey to currentGroupCode)
+                            Toast.makeText(context, "SKU $currentGroupCode verificado correctamente", Toast.LENGTH_SHORT).show()
+                            val targetKeys = group.options.map { itemKey(it) }.toSet()
+                            val otherProducts = editableItem.products.filter { itemKey(it) !in targetKeys }
+                            editableItem = editableItem.copy(products = otherProducts + groupItems)
+                        }
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        checkingGroupKeys = checkingGroupKeys - group.codeKey
+                        Toast.makeText(context, checkResponse, Toast.LENGTH_LONG).show()
+                        val targetKeys = group.options.map { itemKey(it) }.toSet()
+                        val revertedProducts = editableItem.products.map { p ->
+                            if (itemKey(p) in targetKeys) {
+                                p.copy(code = lastValid)
+                            } else {
+                                p
+                            }
+                        }
+                        editableItem = editableItem.copy(products = revertedProducts)
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    checkingGroupKeys = checkingGroupKeys - group.codeKey
+                    Toast.makeText(context, "Error al verificar código: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    var pickupUser by remember { mutableStateOf("") }
+    var newSkuInput by remember { mutableStateOf("") }
+
+    val groupedEditProducts = remember(editableItem.products, groupTargetQuantities) {
         editableItem.products.groupBy { it.code.ifBlank { it.substitute } }.map { (cKey, options) ->
             val groupName = options.firstOrNull { it.name.isNotBlank() }?.name ?: options.first().substitute.ifBlank { cKey }
             val targetQty = groupTargetQuantities[cKey] ?: options.sumOf { it.expectedQty }
@@ -621,7 +948,7 @@ fun CargarReservaEditScreen(
                     Text(text = "N° reserva del cliente", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(modifier = Modifier.height(4.dp))
                     OutlinedTextField(
-                        value = editableItem.reference.ifBlank { editableItem.number },
+                        value = currentCode,
                         onValueChange = { newRef -> editableItem = editableItem.copy(reference = newRef, number = newRef) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -667,9 +994,7 @@ fun CargarReservaEditScreen(
                     )
                 }
 
-                items(groupedEditProducts, key = { it.codeKey }) { group ->
-                    val substituteOptions = group.options.filter { it.substitute.isNotBlank() }
-
+                items(groupedEditProducts, key = { "${it.codeKey}_${it.expectedQty}" }) { group ->
                     Card(
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -692,13 +1017,35 @@ fun CargarReservaEditScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Text(
-                                    text = "Cantidad solicitada: ${group.expectedQty}",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+
+                                Surface(
+                                    onClick = { groupToEditQty = group },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isDarkTheme) Color(0xFF3B1212) else Color(0xFFFEE2E2),
+                                    border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFFEF4444) else Color(0xFFFCA5A5))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "Cantidad solicitada: ${group.expectedQty}",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ServialRed
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "Cambiar cantidad solicitada",
+                                            tint = ServialRed,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
                             }
+
+                            val isCheckingThisGroup = checkingGroupKeys.contains(group.codeKey)
 
                             OutlinedTextField(
                                 value = group.codeKey,
@@ -715,6 +1062,27 @@ fun CargarReservaEditScreen(
                                 },
                                 singleLine = true,
                                 shape = RoundedCornerShape(8.dp),
+                                trailingIcon = {
+                                    if (isCheckingThisGroup) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = ServialRed)
+                                    } else if (group.codeKey.isNotBlank()) {
+                                        Surface(
+                                            onClick = { verifyGroupCode(group) },
+                                            shape = CircleShape,
+                                            color = ServialRed,
+                                            modifier = Modifier.size(26.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = "Verificar SKU contra checkBpCode",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -727,8 +1095,8 @@ fun CargarReservaEditScreen(
                                 )
                             }
 
-                            if (substituteOptions.isNotEmpty()) {
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                            if (group.options.isNotEmpty()) {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
                                 val groupSum = group.options.sumOf { it.expectedQty }
 
@@ -751,21 +1119,22 @@ fun CargarReservaEditScreen(
                                     )
                                 }
 
-                                // Render each substitute option in group
-                                substituteOptions.forEach { prod ->
+                                // Render each option in group
+                                group.options.forEach { prod ->
                                     val prodKey = itemKey(prod)
+                                    val hasStock = prod.actualQty > 0
 
                                     Surface(
-                                        shape = RoundedCornerShape(10.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(
-                                            modifier = Modifier.fillMaxWidth().padding(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            // Substitute SKU & Stock display
+                                            // Top Row: SKU, Name, and Stock Badge
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -787,35 +1156,35 @@ fun CargarReservaEditScreen(
                                                     }
                                                 }
 
-                                                // Display Stock
+                                                // Stock Badge matching screenshot
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
-                                                    color = if (prod.actualQty > 0) {
-                                                        if (isDarkTheme) Color(0xFF143820) else Color(0xFFE8F5E9)
+                                                    color = if (hasStock) {
+                                                        if (isDarkTheme) Color(0xFF143820) else Color(0xFFDCFCE7)
                                                     } else {
-                                                        if (isDarkTheme) Color(0xFF3B1212) else Color(0xFFFFEBEE)
+                                                        if (isDarkTheme) Color(0xFF3B1212) else Color(0xFFFEE2E2)
                                                     },
-                                                    border = BorderStroke(1.dp, if (prod.actualQty > 0) {
-                                                        if (isDarkTheme) Color(0xFF22C55E) else Color(0xFF81C784)
+                                                    border = BorderStroke(1.dp, if (hasStock) {
+                                                        if (isDarkTheme) Color(0xFF22C55E) else Color(0xFF86EFAC)
                                                     } else {
-                                                        if (isDarkTheme) Color(0xFFEF4444) else Color(0xFFEF9A9A)
+                                                        if (isDarkTheme) Color(0xFFEF4444) else Color(0xFFFCA5A5)
                                                     })
                                                 ) {
                                                     Text(
                                                         text = "Stock: ${prod.actualQty} unid.",
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                        fontSize = 10.sp,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                        fontSize = 11.sp,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = if (prod.actualQty > 0) {
-                                                            if (isDarkTheme) Color(0xFF86EFAC) else Color(0xFF2E7D32)
+                                                        color = if (hasStock) {
+                                                            if (isDarkTheme) Color(0xFF86EFAC) else Color(0xFF15803D)
                                                         } else {
-                                                            if (isDarkTheme) Color(0xFFFCA5A5) else Color(0xFFC62828)
+                                                            if (isDarkTheme) Color(0xFFFCA5A5) else ServialRed
                                                         }
                                                     )
                                                 }
                                             }
 
-                                            // Quantity Allocation (- qty +) and Delete option
+                                            // Bottom Row: Cantidad Stepper & Quitar Button
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -823,14 +1192,15 @@ fun CargarReservaEditScreen(
                                             ) {
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
-                                                    Text("Cantidad:", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                                    Text("Cantidad:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                                                     IconButton(
                                                         onClick = {
                                                             if (prod.expectedQty > 0) {
+                                                                val newQty = prod.expectedQty - 1
                                                                 val updatedProducts = editableItem.products.map { p ->
-                                                                    if (itemKey(p) == prodKey) p.copy(expectedQty = p.expectedQty - 1) else p
+                                                                    if (itemKey(p) == prodKey) p.copy(expectedQty = newQty, qttytrans = newQty) else p
                                                                 }
                                                                 editableItem = editableItem.copy(products = updatedProducts)
                                                             }
@@ -842,29 +1212,37 @@ fun CargarReservaEditScreen(
                                                     }
                                                     Surface(
                                                         shape = RoundedCornerShape(6.dp),
-                                                        color = if (prod.expectedQty > 0) ServialRed.copy(alpha = 0.1f) else MaterialTheme.colorScheme.surfaceVariant,
+                                                        color = if (prod.expectedQty > 0) ServialRed.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant,
                                                         border = BorderStroke(1.dp, if (prod.expectedQty > 0) ServialRed else MaterialTheme.colorScheme.outlineVariant),
-                                                        modifier = Modifier.size(28.dp)
+                                                        modifier = Modifier.size(32.dp)
                                                     ) {
                                                         Box(contentAlignment = Alignment.Center) {
-                                                            Text(text = "${prod.expectedQty}", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = if (prod.expectedQty > 0) ServialRed else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                            Text(text = "${prod.expectedQty}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = if (prod.expectedQty > 0) ServialRed else MaterialTheme.colorScheme.onSurfaceVariant)
                                                         }
                                                     }
                                                     IconButton(
                                                         onClick = {
                                                             val currentSum = group.options.sumOf { it.expectedQty }
-                                                            if (currentSum < group.expectedQty) {
+                                                            val isGroupFull = currentSum >= group.expectedQty
+                                                            val isStockFull = prod.actualQty > 0 && prod.expectedQty >= prod.actualQty
+
+                                                            if (isGroupFull) {
+                                                                Toast.makeText(context, "La suma de alternativas ($currentSum) no puede superar la cantidad pedida (${group.expectedQty})", Toast.LENGTH_SHORT).show()
+                                                            } else if (isStockFull) {
+                                                                Toast.makeText(context, "Stock máximo alcanzado para ${prod.substitute.ifBlank { prod.code }} (${prod.actualQty} unid.)", Toast.LENGTH_SHORT).show()
+                                                            } else {
+                                                                val newQty = prod.expectedQty + 1
                                                                 val updatedProducts = editableItem.products.map { p ->
-                                                                    if (itemKey(p) == prodKey) p.copy(expectedQty = p.expectedQty + 1) else p
+                                                                    if (itemKey(p) == prodKey) p.copy(expectedQty = newQty, qttytrans = newQty) else p
                                                                 }
                                                                 editableItem = editableItem.copy(products = updatedProducts)
-                                                            } else {
-                                                                Toast.makeText(context, "La suma de alternativas ($currentSum) no puede superar la cantidad pedida (${group.expectedQty})", Toast.LENGTH_SHORT).show()
                                                             }
                                                         },
+                                                        enabled = (group.options.sumOf { it.expectedQty } < group.expectedQty) && (prod.actualQty <= 0 || prod.expectedQty < prod.actualQty),
                                                         modifier = Modifier.size(28.dp)
                                                     ) {
-                                                        Text("+", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                                        val canPlus = (group.options.sumOf { it.expectedQty } < group.expectedQty) && (prod.actualQty <= 0 || prod.expectedQty < prod.actualQty)
+                                                        Text("+", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = if (canPlus) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
                                                     }
                                                 }
 
@@ -875,7 +1253,7 @@ fun CargarReservaEditScreen(
                                                     },
                                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                                                 ) {
-                                                    Text("Quitar", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                                    Text("Quitar", fontSize = 12.sp, color = ServialRed, fontWeight = FontWeight.Medium)
                                                 }
                                             }
                                         }
@@ -887,6 +1265,45 @@ fun CargarReservaEditScreen(
                 }
 
                 item {
+                    fun verifyAndAddNewSku(skuToVerify: String) {
+                        val trimmed = skuToVerify.trim()
+                        if (trimmed.isBlank() || isCheckingNewSku) return
+
+                        isCheckingNewSku = true
+                        coroutineScope.launch(Dispatchers.IO) {
+                            try {
+                                val api = ServicioAPI.getInstance()
+                                val base64Auth = "Basic " + get64BaseString("serviall:8400Abn.,")
+                                val checkResponse = api.checkBpCode(base64Auth, trimmed, activeWarehouse)
+
+                                if (checkResponse.isBlank()) {
+                                    val groupItems = api.getGroupByCliCod(base64Auth, trimmed, activeWarehouse)
+
+                                    withContext(Dispatchers.Main) {
+                                        isCheckingNewSku = false
+                                        if (groupItems.isEmpty()) {
+                                            Toast.makeText(context, "No existen homólogos para el código $trimmed", Toast.LENGTH_LONG).show()
+                                        } else {
+                                            editableItem = editableItem.copy(products = editableItem.products + groupItems)
+                                            newSkuInput = ""
+                                            Toast.makeText(context, "SKU $trimmed y sus homólogos agregados correctamente", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                } else {
+                                    withContext(Dispatchers.Main) {
+                                        isCheckingNewSku = false
+                                        Toast.makeText(context, checkResponse, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                withContext(Dispatchers.Main) {
+                                    isCheckingNewSku = false
+                                    Toast.makeText(context, "Error al verificar SKU: ${e.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -898,15 +1315,25 @@ fun CargarReservaEditScreen(
                             placeholder = { Text("+ Escanea o escribe SKU cliente (substitute)") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
+                            trailingIcon = {
+                                if (isCheckingNewSku) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = ServialRed)
+                                } else if (newSkuInput.isNotBlank()) {
+                                    IconButton(onClick = { verifyAndAddNewSku(newSkuInput) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = "Verificar SKU cliente",
+                                            tint = ServialRed
+                                        )
+                                    }
+                                }
+                            },
                             modifier = Modifier.weight(1f)
                         )
                         Button(
                             onClick = {
                                 if (newSkuInput.isNotBlank()) {
-                                    val newProd = ProductItem(code = newSkuInput, substitute = newSkuInput, name = "Nuevo Producto", expectedQty = 1)
-                                    editableItem = editableItem.copy(products = editableItem.products + newProd)
-                                    newSkuInput = ""
-                                    Toast.makeText(context, "Línea agregada", Toast.LENGTH_SHORT).show()
+                                    verifyAndAddNewSku(newSkuInput)
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = ServialRed),
@@ -931,10 +1358,15 @@ fun CargarReservaEditScreen(
                 onClick = {
                     if (!isSaving) {
                         isSaving = true
+                        val finalProducts = editableItem.products.map { p ->
+                            val groupKey = p.code.ifBlank { p.substitute }
+                            val newExpected = groupTargetQuantities[groupKey] ?: p.expectedQty
+                            p.copy(expectedQty = newExpected)
+                        }
                         val itemToSave = if (pickupUser.isNotBlank()) {
-                            editableItem.copy(recipientName = pickupUser)
+                            editableItem.copy(recipientName = pickupUser, products = finalProducts)
                         } else {
-                            editableItem
+                            editableItem.copy(products = finalProducts)
                         }
                         coroutineScope.launch(Dispatchers.IO) {
                             try {
@@ -1313,8 +1745,7 @@ fun AtencionMesonDetailScreen(
                     val groupMax = group?.expectedQty ?: match.expectedQty
                     val groupDelivered = group?.options?.sumOf { it.delivrdqty } ?: 0
                     val groupNeeded = (groupMax - groupDelivered).coerceAtLeast(0)
-                    val prodNeeded = (match.expectedQty - match.delivrdqty).coerceAtLeast(0)
-                    val matchMax = if (match.actualQty > 0) minOf(prodNeeded, match.actualQty) else prodNeeded
+                    val matchMax = minOf(groupNeeded, match.actualQty)
                     val current = productQuantities[matchKey] ?: 0
 
                     if (totalSelected < groupNeeded && current < matchMax) {
@@ -1493,8 +1924,7 @@ fun AtencionMesonDetailScreen(
                         val groupMax = group?.expectedQty ?: match.expectedQty
                         val groupDelivered = group?.options?.sumOf { it.delivrdqty } ?: 0
                         val groupNeeded = (groupMax - groupDelivered).coerceAtLeast(0)
-                        val prodNeeded = (match.expectedQty - match.delivrdqty).coerceAtLeast(0)
-                        val matchMax = if (match.actualQty > 0) minOf(prodNeeded, match.actualQty) else prodNeeded
+                        val matchMax = minOf(groupNeeded, match.actualQty)
                         val current = productQuantities[matchKey] ?: 0
 
                         if (totalSelected < groupNeeded && current < matchMax) {
@@ -1685,15 +2115,46 @@ fun AtencionMesonDetailScreen(
                                                     )
                                                 }
                                             }
-                                            Text(
-                                                text = "${if (isSelected) "escaneado / asignado" else "por escanear"}",
-                                                fontSize = 11.sp,
-                                                color = optionSubtextColor
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.padding(top = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${if (isSelected) "escaneado / asignado" else "por escanear"}",
+                                                    fontSize = 11.sp,
+                                                    color = optionSubtextColor
+                                                )
+                                                Text(text = "·", fontSize = 11.sp, color = optionSubtextColor)
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = if (prod.actualQty > 0) {
+                                                        if (isDarkTheme) Color(0xFF143820) else Color(0xFFE8F5E9)
+                                                    } else {
+                                                        if (isDarkTheme) Color(0xFF3B1212) else Color(0xFFFFEBEE)
+                                                    },
+                                                    border = BorderStroke(1.dp, if (prod.actualQty > 0) {
+                                                        if (isDarkTheme) Color(0xFF22C55E) else Color(0xFF81C784)
+                                                    } else {
+                                                        if (isDarkTheme) Color(0xFFEF4444) else Color(0xFFEF9A9A)
+                                                    })
+                                                ) {
+                                                    Text(
+                                                        text = "Disponibles: ${prod.actualQty}",
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (prod.actualQty > 0) {
+                                                            if (isDarkTheme) Color(0xFF86EFAC) else Color(0xFF2E7D32)
+                                                        } else {
+                                                            if (isDarkTheme) Color(0xFFFCA5A5) else Color(0xFFC62828)
+                                                        }
+                                                    )
+                                                }
+                                            }
                                         }
 
-                                        val prodNeeded = (prod.expectedQty - prod.delivrdqty).coerceAtLeast(0)
-                                        val prodMax = if (prod.actualQty > 0) minOf(prodNeeded, prod.actualQty) else prodNeeded
+                                        val prodMax = minOf(groupNeeded, prod.actualQty)
                                         val canDecrease = currentQty > 0
                                         val canIncrease = totalSelectedInGroup < groupNeeded && currentQty < prodMax
 
@@ -1737,8 +2198,10 @@ fun AtencionMesonDetailScreen(
                                                     onClick = {
                                                         if (totalSelectedInGroup >= groupNeeded) {
                                                             Toast.makeText(context, "Línea completa para esta entrega ($groupNeeded pend.)", Toast.LENGTH_SHORT).show()
+                                                        } else if (prod.actualQty <= 0) {
+                                                            Toast.makeText(context, "Sin stock disponible para ${prod.substitute.ifBlank { prod.code }} (Stock: 0)", Toast.LENGTH_SHORT).show()
                                                         } else if (currentQty >= prodMax) {
-                                                            Toast.makeText(context, "Stock / Máximo alcanzado para ${prod.substitute.ifBlank { prod.code }} ($prodMax)", Toast.LENGTH_SHORT).show()
+                                                            Toast.makeText(context, "Stock máximo alcanzado para ${prod.substitute.ifBlank { prod.code }} ($prodMax unid. disponibles)", Toast.LENGTH_SHORT).show()
                                                         } else {
                                                             productQuantities[prodKey] = currentQty + 1
                                                         }
@@ -2758,10 +3221,10 @@ fun ConfirmarEntregaScreen(
                         val updatedProducts = item.products.map { p ->
                             val qty = productQuantities[itemKey(p)] ?: 0
                             val newDelivrdQty = p.delivrdqty + qty
-                            val diff = (p.expectedQty - newDelivrdQty).coerceAtLeast(0)
+                            val undeliveredQty = (p.expectedQty - newDelivrdQty).coerceAtLeast(0)
                             val groupKey = p.substitute.ifBlank { p.code }
                             val isVuelveARetirar = vuelveARetirarMap[groupKey] ?: true
-                            val calculatedBackorder = if (isVuelveARetirar && diff > 0) diff else 0
+                            val calculatedBackorder = if (isVuelveARetirar) undeliveredQty else 0
 
                             p.copy(
                                 qttytrans = qty,

@@ -16,7 +16,7 @@ android {
         minSdk = 28
         targetSdk = 37
         versionCode = 1
-        versionName = "2.0.1"
+        versionName = "2.0.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -40,10 +40,10 @@ android {
 
 androidComponents {
     onVariants { variant ->
-        val versionName = "2.0.1"
+        val versionName = "2.0.4"
         val buildType = variant.name
         variant.outputs.forEach { output ->
-            output.outputFileName.set("PruebaTiti$versionName.apk")
+            output.outputFileName.set("vhs-serviall$versionName.apk")
         }
     }
 }

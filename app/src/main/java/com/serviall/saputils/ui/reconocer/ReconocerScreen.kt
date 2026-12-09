@@ -8,12 +8,18 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -32,12 +38,115 @@ import com.serviall.saputils.ui.viewmodel.ServialViewModel
 import com.serviall.saputils.utils.EscribirLog
 import com.serviall.saputils.utils.get64BaseString
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.io.File
+
+@Composable
+private fun CambiarCantidadDialog(
+    initialQty: Int,
+    title: String = "Cambiar cantidad solicitada",
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit
+) {
+    var qtyText by remember { mutableStateOf(initialQty.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = title,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Ingrese la nueva cantidad solicitada para la reserva:",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val current = qtyText.toIntOrNull() ?: 1
+                            if (current > 1) qtyText = (current - 1).toString()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(48.dp),
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text("-", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedTextField(
+                        value = qtyText,
+                        onValueChange = { input ->
+                            if (input.isEmpty() || input.all { it.isDigit() }) {
+                                qtyText = input
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = TextStyle(
+                            textAlign = TextAlign.Center,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            val current = qtyText.toIntOrNull() ?: 0
+                            qtyText = (current + 1).toString()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(48.dp),
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text("+", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val finalQty = qtyText.toIntOrNull() ?: initialQty
+                    onConfirm(finalQty.coerceAtLeast(1))
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = ServialRed),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Guardar", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Cancelar", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
 
 @Composable
 fun ReconocerScreen(
@@ -132,10 +241,13 @@ fun ReconocerScreen(
         }
     }
 
+    var showCameraPermissionDialog by remember { mutableStateOf(false) }
+
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
+            showCameraPermissionDialog = false
             isScanning = true
             try {
                 cameraLauncher.launch(photoUri)
@@ -145,7 +257,7 @@ fun ReconocerScreen(
             }
         } else {
             isScanning = false
-            Toast.makeText(context, "Se requiere permiso de cámara para capturar la foto", Toast.LENGTH_LONG).show()
+            showCameraPermissionDialog = true
         }
     }
 
@@ -162,6 +274,51 @@ fun ReconocerScreen(
         } else {
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
+    }
+
+    if (showCameraPermissionDialog) {
+        AlertDialog(
+            onDismissRequest = { showCameraPermissionDialog = false },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CameraAlt,
+                        contentDescription = null,
+                        tint = ServialRed
+                    )
+                    Text("Permiso de cámara requerido", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                }
+            },
+            text = {
+                Text(
+                    text = "Para capturar la foto del pedido, la aplicación requiere permiso de acceso a la cámara. Por favor presione 'Conceder Permiso' para habilitarla.",
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ServialRed),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Conceder Permiso", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { showCameraPermissionDialog = false },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Cancelar", fontWeight = FontWeight.Bold)
+                }
+            },
+            shape = RoundedCornerShape(20.dp)
+        )
     }
 
     Column(
@@ -221,6 +378,27 @@ fun ReconocerScreen(
             }
         } else {
             val res = editableReservation!!
+            var isCheckingNewSku by remember { mutableStateOf(false) }
+            var productToEditQty by remember { mutableStateOf<ProductItem?>(null) }
+
+            if (productToEditQty != null) {
+                val prodToEdit = productToEditQty!!
+                CambiarCantidadDialog(
+                    initialQty = prodToEdit.expectedQty,
+                    title = "Cantidad solicitada - ${prodToEdit.name.ifBlank { prodToEdit.code }}",
+                    onDismiss = { productToEditQty = null },
+                    onConfirm = { newQty ->
+                        productToEditQty = null
+                        val updatedProducts = res.products.map { p ->
+                            if (p == prodToEdit) p.copy(expectedQty = newQty, qttytrans = newQty) else p
+                        }
+                        editableReservation = res.copy(products = updatedProducts)
+                    }
+                )
+            }
+
+
+
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -254,7 +432,7 @@ fun ReconocerScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     OutlinedTextField(
                         value = res.number,
-                        onValueChange = { newNum -> editableReservation = res.copy(number = newNum) },
+                        onValueChange = { newNum -> editableReservation = res.copy(number = newNum, reference = newNum) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -324,44 +502,31 @@ fun ReconocerScreen(
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
-                                // Quantity Stepper
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                // Quantity Box / Button opening dialog
+                                Surface(
+                                    onClick = { productToEditQty = prod },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = ServialRed.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, ServialRed.copy(alpha = 0.4f)),
                                     modifier = Modifier.padding(top = 16.dp)
                                 ) {
-                                    IconButton(
-                                        onClick = {
-                                            if (prod.expectedQty > 1) {
-                                                val updatedProducts = res.products.map { p ->
-                                                    if (p == prod) p.copy(expectedQty = p.expectedQty - 1) else p
-                                                }
-                                                editableReservation = res.copy(products = updatedProducts)
-                                            }
-                                        },
-                                        modifier = Modifier.size(36.dp)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
-                                        Text("-", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(text = "${prod.expectedQty}", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            val updatedProducts = res.products.map { p ->
-                                                if (p == prod) p.copy(expectedQty = p.expectedQty + 1) else p
-                                            }
-                                            editableReservation = res.copy(products = updatedProducts)
-                                        },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Text("+", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                        Text(
+                                            text = "Pide: ${prod.expectedQty}",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = ServialRed
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "Cambiar cantidad solicitada",
+                                            tint = ServialRed,
+                                            modifier = Modifier.size(14.dp)
+                                        )
                                     }
                                 }
                             }
@@ -397,6 +562,45 @@ fun ReconocerScreen(
                 }
 
                 item {
+                    fun verifyAndAddNewSku(skuToVerify: String) {
+                        val trimmed = skuToVerify.trim()
+                        if (trimmed.isBlank() || isCheckingNewSku) return
+
+                        isCheckingNewSku = true
+                        coroutineScope.launch(Dispatchers.IO) {
+                            try {
+                                val api = ServicioAPI.getInstance()
+                                val base64Auth = "Basic " + get64BaseString("serviall:8400Abn.,")
+                                val checkResponse = api.checkBpCode(base64Auth, trimmed, activeWhs)
+
+                                if (checkResponse.isBlank()) {
+                                    val groupItems = api.getGroupByCliCod(base64Auth, trimmed, activeWhs)
+
+                                    withContext(Dispatchers.Main) {
+                                        isCheckingNewSku = false
+                                        if (groupItems.isEmpty()) {
+                                            Toast.makeText(context, "No existen homólogos para el código $trimmed", Toast.LENGTH_LONG).show()
+                                        } else {
+                                            editableReservation = res.copy(products = res.products + groupItems)
+                                            newSkuInput = ""
+                                            Toast.makeText(context, "SKU $trimmed y sus homólogos agregados correctamente", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                } else {
+                                    withContext(Dispatchers.Main) {
+                                        isCheckingNewSku = false
+                                        Toast.makeText(context, checkResponse, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                withContext(Dispatchers.Main) {
+                                    isCheckingNewSku = false
+                                    Toast.makeText(context, "Error al verificar SKU: ${e.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+
                     // Add new line row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -409,15 +613,25 @@ fun ReconocerScreen(
                             placeholder = { Text("+ Escanea o escribe SKU cliente") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
+                            trailingIcon = {
+                                if (isCheckingNewSku) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = ServialRed)
+                                } else if (newSkuInput.isNotBlank()) {
+                                    IconButton(onClick = { verifyAndAddNewSku(newSkuInput) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = "Verificar SKU cliente",
+                                            tint = ServialRed
+                                        )
+                                    }
+                                }
+                            },
                             modifier = Modifier.weight(1f)
                         )
                         Button(
                             onClick = {
                                 if (newSkuInput.isNotBlank()) {
-                                    val newProd = ProductItem(code = newSkuInput, name = "Nuevo Producto", expectedQty = 1)
-                                    editableReservation = res.copy(products = res.products + newProd)
-                                    newSkuInput = ""
-                                    Toast.makeText(context, "Línea agregada", Toast.LENGTH_SHORT).show()
+                                    verifyAndAddNewSku(newSkuInput)
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = ServialRed),
