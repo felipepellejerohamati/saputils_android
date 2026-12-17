@@ -1,6 +1,7 @@
 package com.serviall.saputils.ui.atencionmeson
 
 import android.Manifest
+import com.serviall.saputils.globals.UserSession
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -576,8 +577,11 @@ fun AtencionMesonScreen(
                                 ) {
                                     val isOV = item.tipo.contains("OV", ignoreCase = true) || item.tipo.contains("Orden", ignoreCase = true) || item.tipo.contains("Venta", ignoreCase = true)
                                     val docPrefix = if (isOV) "OV" else "Reserva"
+                                    val numberRef = if(isOV) item.number else
+                                        item.reference
                                     Text(
-                                        text = "$docPrefix ${item.reference.ifBlank { item.number }}",
+                                        //text = "$docPrefix ${item.reference.ifBlank { item.number }}",
+                                        text = "$docPrefix $numberRef",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 16.sp,
                                         color = ServialRed
@@ -627,6 +631,16 @@ fun AtencionMesonScreen(
                                     )
                                 }
 
+                                val totalDeliveredUnits = item.products.sumOf { it.delivrdqty }
+                                if (totalDeliveredUnits > 0) {
+                                    Text(
+                                        text = "Se han entregado $totalDeliveredUnits unid. previamente",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF16A34A)
+                                    )
+                                }
+
                                 HorizontalDivider()
 
                                 // Button: Entrega
@@ -653,6 +667,7 @@ private data class ProductGroup(
     val codeKey: String,
     val name: String,
     val expectedQty: Int,
+    val delivrdqty: Int,
     val options: List<ProductItem>
 )
 
@@ -770,131 +785,12 @@ fun CargarReservaEditScreen(
     val isDarkTheme = isSystemInDarkTheme()
     var isSaving by remember { mutableStateOf(false) }
 
-    // Preloaded requested quantities per group
-    var groupTargetQuantities by remember(item.products) {
-        mutableStateOf(
-            item.products.groupBy { it.code.ifBlank { it.substitute } }.mapValues { (_, options) ->
-                options.sumOf { it.expectedQty }
-            }
-        )
-    }
-    var groupToEditQty by remember { mutableStateOf<ProductGroup?>(null) }
-
-    // Initialize all substitute alternatives with selected quantity = 0
-    val initialProductsWithZeroQty = remember(item) {
-        item.products.map { p -> p.copy(expectedQty = 0, qttytrans = 0) }
-    }
-
-    var editableItem by remember(item) { mutableStateOf(item.copy(products = initialProductsWithZeroQty)) }
-    var isCheckingNewSku by remember { mutableStateOf(false) }
-    var lastValidGroupCodes by remember(item) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var checkingGroupKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
-
-    val currentCode = editableItem.reference.ifBlank { editableItem.number }
-
-    fun itemKey(p: ProductItem): String = "${p.code.trim()}_${p.substitute.trim()}_${p.linenum}"
-
-    if (groupToEditQty != null) {
-        val grp = groupToEditQty!!
-        CambiarCantidadDialog(
-            initialQty = grp.expectedQty,
-            title = "Cantidad solicitada - ${grp.name}",
-            onDismiss = { groupToEditQty = null },
-            onConfirm = { newQty ->
-                groupToEditQty = null
-                groupTargetQuantities = groupTargetQuantities + (grp.codeKey to newQty)
-
-                val currentAssignedSum = grp.options.sumOf { it.expectedQty }
-                if (currentAssignedSum > newQty || grp.options.any { it.expectedQty > newQty }) {
-                    val targetKeys = grp.options.map { itemKey(it) }.toSet()
-                    val updatedProducts = editableItem.products.map { p ->
-                        if (itemKey(p) in targetKeys) {
-                            p.copy(expectedQty = 0, qttytrans = 0)
-                        } else {
-                            p
-                        }
-                    }
-                    editableItem = editableItem.copy(products = updatedProducts)
-                }
-            }
-        )
-    }
-
-    fun verifyGroupCode(group: ProductGroup) {
-        val currentGroupCode = group.codeKey.trim()
-        val lastValid = lastValidGroupCodes[group.codeKey] ?: currentGroupCode
-        if (currentGroupCode.isBlank() || checkingGroupKeys.contains(group.codeKey)) return
-
-        checkingGroupKeys = checkingGroupKeys + group.codeKey
-        coroutineScope.launch(Dispatchers.IO) {
-            try {
-                val api = ServicioAPI.getInstance()
-                val base64Auth = "Basic " + get64BaseString("serviall:8400Abn.,")
-                val checkResponse = api.checkBpCode(base64Auth, currentGroupCode, activeWarehouse)
-
-                if (checkResponse.isBlank()) {
-                    val groupItems = api.getGroupByCliCod(base64Auth, currentGroupCode, activeWarehouse)
-
-                    withContext(Dispatchers.Main) {
-                        checkingGroupKeys = checkingGroupKeys - group.codeKey
-                        if (groupItems.isEmpty()) {
-                            Toast.makeText(context, "No existen homólogos para el código $currentGroupCode", Toast.LENGTH_LONG).show()
-                            val targetKeys = group.options.map { itemKey(it) }.toSet()
-                            val revertedProducts = editableItem.products.map { p ->
-                                if (itemKey(p) in targetKeys) {
-                                    p.copy(code = lastValid)
-                                } else {
-                                    p
-                                }
-                            }
-                            editableItem = editableItem.copy(products = revertedProducts)
-                        } else {
-                            lastValidGroupCodes = lastValidGroupCodes + (group.codeKey to currentGroupCode)
-                            Toast.makeText(context, "SKU $currentGroupCode verificado correctamente", Toast.LENGTH_SHORT).show()
-                            val targetKeys = group.options.map { itemKey(it) }.toSet()
-                            val otherProducts = editableItem.products.filter { itemKey(it) !in targetKeys }
-                            editableItem = editableItem.copy(products = otherProducts + groupItems)
-                        }
-                    }
-                } else {
-                    withContext(Dispatchers.Main) {
-                        checkingGroupKeys = checkingGroupKeys - group.codeKey
-                        Toast.makeText(context, checkResponse, Toast.LENGTH_LONG).show()
-                        val targetKeys = group.options.map { itemKey(it) }.toSet()
-                        val revertedProducts = editableItem.products.map { p ->
-                            if (itemKey(p) in targetKeys) {
-                                p.copy(code = lastValid)
-                            } else {
-                                p
-                            }
-                        }
-                        editableItem = editableItem.copy(products = revertedProducts)
-                    }
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    checkingGroupKeys = checkingGroupKeys - group.codeKey
-                    Toast.makeText(context, "Error al verificar código: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
-
+    var editableItem by remember(item) { mutableStateOf(item) }
     var pickupUser by remember { mutableStateOf("") }
     var newSkuInput by remember { mutableStateOf("") }
+    var isCheckingNewSku by remember { mutableStateOf(false) }
 
-    val groupedEditProducts = remember(editableItem.products, groupTargetQuantities) {
-        editableItem.products.groupBy { it.code.ifBlank { it.substitute } }.map { (cKey, options) ->
-            val groupName = options.firstOrNull { it.name.isNotBlank() }?.name ?: options.first().substitute.ifBlank { cKey }
-            val targetQty = groupTargetQuantities[cKey] ?: options.sumOf { it.expectedQty }
-            ProductGroup(
-                codeKey = cKey,
-                name = groupName,
-                expectedQty = targetQty,
-                options = options
-            )
-        }
-    }
+    val currentCode = editableItem.reference.ifBlank { editableItem.number }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -987,14 +883,14 @@ fun CargarReservaEditScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
-                        text = "CÓDIGOS PADRE Y ALTERNATIVAS (${groupedEditProducts.size} grupos)",
+                        text = "LÍNEAS EN CÓDIGO DEL CLIENTE (${editableItem.products.size})",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
 
-                items(groupedEditProducts, key = { "${it.codeKey}_${it.expectedQty}" }) { group ->
+                items(editableItem.products, key = { "${it.code}_${it.linenum}_${it.expectedQty}" }) { prod ->
                     Card(
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1003,261 +899,148 @@ fun CargarReservaEditScreen(
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // Parent Code Header Row with Requested Quantity & Badge
+                            Text(
+                                text = "SKU cliente",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            // Code Input Row + Quantity Stepper Row
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "SKU Cliente (Línea: ${group.options.firstOrNull()?.linenum ?: "-"})",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                OutlinedTextField(
+                                    value = prod.code,
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    textStyle = TextStyle(
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    modifier = Modifier.weight(1f)
                                 )
 
-                                Surface(
-                                    onClick = { groupToEditQty = group },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (isDarkTheme) Color(0xFF3B1212) else Color(0xFFFEE2E2),
-                                    border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFFEF4444) else Color(0xFFFCA5A5))
+                                // Quantity Stepper Controls (- qty +)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (prod.expectedQty > 1) {
+                                                val newQty = prod.expectedQty - 1
+                                                val updatedProducts = editableItem.products.map { p ->
+                                                    if (p == prod) p.copy(expectedQty = newQty, qttytrans = newQty) else p
+                                                }
+                                                editableItem = editableItem.copy(products = updatedProducts)
+                                            }
+                                        },
+                                        enabled = prod.expectedQty > 1,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.size(38.dp),
+                                        contentPadding = PaddingValues(0.dp)
                                     ) {
-                                        Text(
-                                            text = "Cantidad solicitada: ${group.expectedQty}",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = ServialRed
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Rounded.Edit,
-                                            contentDescription = "Cambiar cantidad solicitada",
-                                            tint = ServialRed,
-                                            modifier = Modifier.size(13.dp)
-                                        )
+                                        Text("-", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.width(42.dp).height(38.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "${prod.expectedQty}",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            val newQty = prod.expectedQty + 1
+                                            val updatedProducts = editableItem.products.map { p ->
+                                                if (p == prod) p.copy(expectedQty = newQty, qttytrans = newQty) else p
+                                            }
+                                            editableItem = editableItem.copy(products = updatedProducts)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.size(38.dp),
+                                        contentPadding = PaddingValues(0.dp)
+                                    ) {
+                                        Text("+", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
                                     }
                                 }
                             }
 
-                            val isCheckingThisGroup = checkingGroupKeys.contains(group.codeKey)
-
-                            OutlinedTextField(
-                                value = group.codeKey,
-                                onValueChange = { newCode ->
-                                    val targetKeys = group.options.map { itemKey(it) }.toSet()
-                                    val updatedProducts = editableItem.products.map { p ->
-                                        if (itemKey(p) in targetKeys) {
-                                            p.copy(code = newCode)
-                                        } else {
-                                            p
-                                        }
-                                    }
-                                    editableItem = editableItem.copy(products = updatedProducts)
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(8.dp),
-                                trailingIcon = {
-                                    if (isCheckingThisGroup) {
-                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = ServialRed)
-                                    } else if (group.codeKey.isNotBlank()) {
-                                        Surface(
-                                            onClick = { verifyGroupCode(group) },
-                                            shape = CircleShape,
-                                            color = ServialRed,
-                                            modifier = Modifier.size(26.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = "Verificar SKU contra checkBpCode",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-
-                            if (group.name.isNotBlank()) {
+                            // Description text if present
+                            if (prod.name.isNotBlank()) {
                                 Text(
-                                    text = group.name,
+                                    text = prod.name,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
 
-                            if (group.options.isNotEmpty()) {
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            // Bottom Row: Source Badge & Quitar línea
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val badgeText = when {
+                                    prod.substitute.isNotBlank() && prod.substitute != prod.code -> "Corregido: la foto leyó ${prod.substitute}"
+                                    prod.linenum > 0 -> "Leído de la foto"
+                                    else -> "Agregado en mesón"
+                                }
+                                val badgeBg = when {
+                                    prod.substitute.isNotBlank() && prod.substitute != prod.code -> if (isDarkTheme) Color(0xFF1E3A8A) else Color(0xFFEFF6FF)
+                                    prod.linenum > 0 -> if (isDarkTheme) Color(0xFF374151) else Color(0xFFF3F4F6)
+                                    else -> if (isDarkTheme) Color(0xFF451A03) else Color(0xFFFFF7ED)
+                                }
+                                val badgeTextClr = when {
+                                    prod.substitute.isNotBlank() && prod.substitute != prod.code -> if (isDarkTheme) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+                                    prod.linenum > 0 -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> if (isDarkTheme) Color(0xFFFDBA74) else Color(0xFFC2410C)
+                                }
 
-                                val groupSum = group.options.sumOf { it.expectedQty }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = badgeBg
                                 ) {
                                     Text(
-                                        text = "Alternativas disponibles Serviall y stock:",
-                                        fontSize = 11.sp,
+                                        text = badgeText,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = "Asignado $groupSum de ${group.expectedQty}",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (groupSum == group.expectedQty) Color(0xFF16A34A) else ServialRed
+                                        color = badgeTextClr
                                     )
                                 }
 
-                                // Render each option in group
-                                group.options.forEach { prod ->
-                                    val prodKey = itemKey(prod)
-                                    val hasStock = prod.actualQty > 0
-
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            // Top Row: SKU, Name, and Stock Badge
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = prod.substitute.ifBlank { prod.code },
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.onSurface
-                                                    )
-                                                    if (prod.name.isNotBlank()) {
-                                                        Text(
-                                                            text = prod.name,
-                                                            fontSize = 11.sp,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                }
-
-                                                // Stock Badge matching screenshot
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = if (hasStock) {
-                                                        if (isDarkTheme) Color(0xFF143820) else Color(0xFFDCFCE7)
-                                                    } else {
-                                                        if (isDarkTheme) Color(0xFF3B1212) else Color(0xFFFEE2E2)
-                                                    },
-                                                    border = BorderStroke(1.dp, if (hasStock) {
-                                                        if (isDarkTheme) Color(0xFF22C55E) else Color(0xFF86EFAC)
-                                                    } else {
-                                                        if (isDarkTheme) Color(0xFFEF4444) else Color(0xFFFCA5A5)
-                                                    })
-                                                ) {
-                                                    Text(
-                                                        text = "Stock: ${prod.actualQty} unid.",
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (hasStock) {
-                                                            if (isDarkTheme) Color(0xFF86EFAC) else Color(0xFF15803D)
-                                                        } else {
-                                                            if (isDarkTheme) Color(0xFFFCA5A5) else ServialRed
-                                                        }
-                                                    )
-                                                }
-                                            }
-
-                                            // Bottom Row: Cantidad Stepper & Quitar Button
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    Text("Cantidad:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                                                    IconButton(
-                                                        onClick = {
-                                                            if (prod.expectedQty > 0) {
-                                                                val newQty = prod.expectedQty - 1
-                                                                val updatedProducts = editableItem.products.map { p ->
-                                                                    if (itemKey(p) == prodKey) p.copy(expectedQty = newQty, qttytrans = newQty) else p
-                                                                }
-                                                                editableItem = editableItem.copy(products = updatedProducts)
-                                                            }
-                                                        },
-                                                        enabled = prod.expectedQty > 0,
-                                                        modifier = Modifier.size(28.dp)
-                                                    ) {
-                                                        Text("-", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = if (prod.expectedQty > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                                                    }
-                                                    Surface(
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        color = if (prod.expectedQty > 0) ServialRed.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant,
-                                                        border = BorderStroke(1.dp, if (prod.expectedQty > 0) ServialRed else MaterialTheme.colorScheme.outlineVariant),
-                                                        modifier = Modifier.size(32.dp)
-                                                    ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Text(text = "${prod.expectedQty}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = if (prod.expectedQty > 0) ServialRed else MaterialTheme.colorScheme.onSurfaceVariant)
-                                                        }
-                                                    }
-                                                    IconButton(
-                                                        onClick = {
-                                                            val currentSum = group.options.sumOf { it.expectedQty }
-                                                            val isGroupFull = currentSum >= group.expectedQty
-                                                            val isStockFull = prod.actualQty > 0 && prod.expectedQty >= prod.actualQty
-
-                                                            if (isGroupFull) {
-                                                                Toast.makeText(context, "La suma de alternativas ($currentSum) no puede superar la cantidad pedida (${group.expectedQty})", Toast.LENGTH_SHORT).show()
-                                                            } else if (isStockFull) {
-                                                                Toast.makeText(context, "Stock máximo alcanzado para ${prod.substitute.ifBlank { prod.code }} (${prod.actualQty} unid.)", Toast.LENGTH_SHORT).show()
-                                                            } else {
-                                                                val newQty = prod.expectedQty + 1
-                                                                val updatedProducts = editableItem.products.map { p ->
-                                                                    if (itemKey(p) == prodKey) p.copy(expectedQty = newQty, qttytrans = newQty) else p
-                                                                }
-                                                                editableItem = editableItem.copy(products = updatedProducts)
-                                                            }
-                                                        },
-                                                        enabled = (group.options.sumOf { it.expectedQty } < group.expectedQty) && (prod.actualQty <= 0 || prod.expectedQty < prod.actualQty),
-                                                        modifier = Modifier.size(28.dp)
-                                                    ) {
-                                                        val canPlus = (group.options.sumOf { it.expectedQty } < group.expectedQty) && (prod.actualQty <= 0 || prod.expectedQty < prod.actualQty)
-                                                        Text("+", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = if (canPlus) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                                                    }
-                                                }
-
-                                                TextButton(
-                                                    onClick = {
-                                                        val updatedProducts = editableItem.products.filter { itemKey(it) != prodKey }
-                                                        editableItem = editableItem.copy(products = updatedProducts)
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                                                ) {
-                                                    Text("Quitar", fontSize = 12.sp, color = ServialRed, fontWeight = FontWeight.Medium)
-                                                }
-                                            }
-                                        }
-                                    }
+                                TextButton(
+                                    onClick = {
+                                        val updatedProducts = editableItem.products.filter { it != prod }
+                                        editableItem = editableItem.copy(products = updatedProducts)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Quitar línea", fontSize = 12.sp, color = ServialRed, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }
@@ -1265,8 +1048,8 @@ fun CargarReservaEditScreen(
                 }
 
                 item {
-                    fun verifyAndAddNewSku(skuToVerify: String) {
-                        val trimmed = skuToVerify.trim()
+                    fun addNewSku() {
+                        val trimmed = newSkuInput.trim()
                         if (trimmed.isBlank() || isCheckingNewSku) return
 
                         isCheckingNewSku = true
@@ -1274,31 +1057,29 @@ fun CargarReservaEditScreen(
                             try {
                                 val api = ServicioAPI.getInstance()
                                 val base64Auth = "Basic " + get64BaseString("serviall:8400Abn.,")
-                                val checkResponse = api.checkBpCode(base64Auth, trimmed, activeWarehouse)
+                                val nameResponse = api.checkCode(base64Auth, trimmed, activeWarehouse)
 
-                                if (checkResponse.isBlank()) {
-                                    val groupItems = api.getGroupByCliCod(base64Auth, trimmed, activeWarehouse)
-
-                                    withContext(Dispatchers.Main) {
-                                        isCheckingNewSku = false
-                                        if (groupItems.isEmpty()) {
-                                            Toast.makeText(context, "No existen homólogos para el código $trimmed", Toast.LENGTH_LONG).show()
-                                        } else {
-                                            editableItem = editableItem.copy(products = editableItem.products + groupItems)
-                                            newSkuInput = ""
-                                            Toast.makeText(context, "SKU $trimmed y sus homólogos agregados correctamente", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                } else {
-                                    withContext(Dispatchers.Main) {
-                                        isCheckingNewSku = false
-                                        Toast.makeText(context, checkResponse, Toast.LENGTH_LONG).show()
+                                withContext(Dispatchers.Main) {
+                                    isCheckingNewSku = false
+                                    val trimmedName = nameResponse.trim()
+                                    if (trimmedName.isBlank()) {
+                                        Toast.makeText(context, "El código ingresado no es válido", Toast.LENGTH_LONG).show()
+                                    } else {
+                                        val newItem = ProductItem(
+                                            code = trimmed,
+                                            name = trimmedName,
+                                            expectedQty = 1,
+                                            qttytrans = 1
+                                        )
+                                        editableItem = editableItem.copy(products = editableItem.products + newItem)
+                                        newSkuInput = ""
+                                        Toast.makeText(context, "Línea $trimmed agregada: $trimmedName", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             } catch (e: Exception) {
                                 withContext(Dispatchers.Main) {
                                     isCheckingNewSku = false
-                                    Toast.makeText(context, "Error al verificar SKU: ${e.message}", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Error al validar el código: ${e.message}", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }
@@ -1312,45 +1093,46 @@ fun CargarReservaEditScreen(
                         OutlinedTextField(
                             value = newSkuInput,
                             onValueChange = { newSkuInput = it },
-                            placeholder = { Text("+ Escanea o escribe SKU cliente (substitute)") },
+                            placeholder = { Text("+ Escanea o escribe SKU cliente") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             trailingIcon = {
                                 if (isCheckingNewSku) {
                                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = ServialRed)
-                                } else if (newSkuInput.isNotBlank()) {
-                                    IconButton(onClick = { verifyAndAddNewSku(newSkuInput) }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = "Verificar SKU cliente",
-                                            tint = ServialRed
-                                        )
-                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f)
                         )
-                        Button(
-                            onClick = {
-                                if (newSkuInput.isNotBlank()) {
-                                    verifyAndAddNewSku(newSkuInput)
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = ServialRed),
+                        OutlinedButton(
+                            onClick = { addNewSku() },
+                            enabled = !isCheckingNewSku && newSkuInput.isNotBlank(),
                             shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, if (!isCheckingNewSku && newSkuInput.isNotBlank()) ServialRed else MaterialTheme.colorScheme.outline),
                             modifier = Modifier.height(52.dp)
                         ) {
-                            Text("Agregar", fontWeight = FontWeight.Bold)
+                            if (isCheckingNewSku) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ServialRed)
+                            } else {
+                                Text("Agregar", fontWeight = FontWeight.Bold, color = if (newSkuInput.isNotBlank()) ServialRed else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    Text(
-                        text = "Los productos están agrupados por código padre Serviall (code). Puedes cambiar el código padre y repartir las cantidades pedidas entre las alternativas del cliente (substitute) revisando el stock disponible (actualQty) de cada una.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Revisa cada línea contra el documento: el SKU y la cantidad leídos de la foto se pueden corregir. Al guardar, SAP asigna a cada línea el SKU Serviall a entregar según la homologación. La reserva queda primera en el mesón para entregarla.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
                 }
             }
 
@@ -1358,15 +1140,10 @@ fun CargarReservaEditScreen(
                 onClick = {
                     if (!isSaving) {
                         isSaving = true
-                        val finalProducts = editableItem.products.map { p ->
-                            val groupKey = p.code.ifBlank { p.substitute }
-                            val newExpected = groupTargetQuantities[groupKey] ?: p.expectedQty
-                            p.copy(expectedQty = newExpected)
-                        }
                         val itemToSave = if (pickupUser.isNotBlank()) {
-                            editableItem.copy(recipientName = pickupUser, products = finalProducts)
+                            editableItem.copy(recipientName = pickupUser)
                         } else {
-                            editableItem.copy(products = finalProducts)
+                            editableItem
                         }
                         coroutineScope.launch(Dispatchers.IO) {
                             try {
@@ -1385,7 +1162,7 @@ fun CargarReservaEditScreen(
                             } catch (e: Exception) {
                                 withContext(Dispatchers.Main) {
                                     isSaving = false
-                                    Toast.makeText(context, "Error al guardar reserva: ${e.message}", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(context, "Error al guardar reserva: ${e.message}", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }
@@ -1684,20 +1461,27 @@ fun AtencionMesonDetailScreen(
         currentProducts.groupBy { it.substitute.ifBlank { it.code } }.map { (subKey, options) ->
             val groupName = options.firstOrNull { it.name.isNotBlank() }?.name ?: options.first().code
             val sumExpected = options.sumOf { it.expectedQty }
+            val sumdelivrdqty = options.sumOf { it.delivrdqty }
+            val validVariants = options.filter { it.substitute.isNotBlank() }
             ProductGroup(
                 codeKey = subKey,
                 name = groupName,
                 expectedQty = sumExpected,
-                options = options
+                delivrdqty = sumdelivrdqty,
+                options = if (validVariants.isNotEmpty()) validVariants else options
             )
         }
     }
 
     if (showQuiebresDecisionScreen) {
         val linesWithQuiebre = groupedProducts.filter { g ->
-            val deliveredPrev = g.options.sumOf { it.delivrdqty }
+            val parentItemInGroup = item.products.firstOrNull { (it.code == g.codeKey || it.substitute.isBlank()) && it.code == g.codeKey }
+                ?: g.options.firstOrNull { it.substitute.isBlank() }
+                ?: g.options.first()
+            val isNoRetira = parentItemInGroup.backorder == -1 || g.options.any { it.backorder == -1 }
+            val deliveredPrev = g.delivrdqty
             val deliveredNow = g.options.sumOf { productQuantities[itemKey(it)] ?: 0 }
-            (deliveredPrev + deliveredNow) < g.expectedQty
+            !isNoRetira && (deliveredPrev + deliveredNow) < g.expectedQty
         }
 
         QuiebresDecisionScreen(
@@ -1738,23 +1522,31 @@ fun AtencionMesonDetailScreen(
                 showCameraScan = false
                 val match = item.products.firstOrNull { it.code.equals(scannedCode, true) || it.substitute.equals(scannedCode, true) }
                 if (match != null) {
-                    val matchKey = itemKey(match)
                     val groupKey = match.code.ifBlank { match.substitute }
-                    val group = groupedProducts.firstOrNull { it.codeKey == groupKey }
-                    val totalSelected = group?.options?.sumOf { productQuantities[itemKey(it)] ?: 0 } ?: 0
-                    val groupMax = group?.expectedQty ?: match.expectedQty
-                    val groupDelivered = group?.options?.sumOf { it.delivrdqty } ?: 0
-                    val groupNeeded = (groupMax - groupDelivered).coerceAtLeast(0)
-                    val matchMax = minOf(groupNeeded, match.actualQty)
-                    val current = productQuantities[matchKey] ?: 0
+                    val parentMatch = item.products.firstOrNull { (it.code == groupKey || it.substitute.isBlank()) && it.code == groupKey }
+                    val isMatchNoRetira = match.backorder == -1 || (parentMatch != null && parentMatch.backorder == -1)
 
-                    if (totalSelected < groupNeeded && current < matchMax) {
-                        productQuantities[matchKey] = current + 1
-                        Toast.makeText(context, "Escaneado: ${match.substitute.ifBlank { match.code }} (+1)", Toast.LENGTH_SHORT).show()
-                    } else if (current >= matchMax) {
-                        Toast.makeText(context, "Stock / Máximo alcanzado para ${match.substitute.ifBlank { match.code }} ($matchMax)", Toast.LENGTH_SHORT).show()
+                    if (isMatchNoRetira) {
+                        Toast.makeText(context, "El ítem ${match.substitute.ifBlank { match.code }} no se retira (No Retira)", Toast.LENGTH_LONG).show()
                     } else {
-                        Toast.makeText(context, "Línea completa para esta entrega ($totalSelected de $groupNeeded)", Toast.LENGTH_SHORT).show()
+                        val matchKey = itemKey(match)
+                        val groupKey = match.code.ifBlank { match.substitute }
+                        val group = groupedProducts.firstOrNull { it.codeKey == groupKey }
+                        val totalSelected = group?.options?.sumOf { productQuantities[itemKey(it)] ?: 0 } ?: 0
+                        val groupMax = group?.expectedQty ?: match.expectedQty
+                        val groupDelivered = group?.options?.sumOf { it.delivrdqty } ?: 0
+                        val groupNeeded = (groupMax - groupDelivered).coerceAtLeast(0)
+                        val matchMax = minOf(groupNeeded, match.actualQty)
+                        val current = productQuantities[matchKey] ?: 0
+
+                        if (totalSelected < groupNeeded && current < matchMax) {
+                            productQuantities[matchKey] = current + 1
+                            Toast.makeText(context, "Escaneado: ${match.substitute.ifBlank { match.code }} (+1)", Toast.LENGTH_SHORT).show()
+                        } else if (current >= matchMax) {
+                            Toast.makeText(context, "Stock / Máximo alcanzado para ${match.substitute.ifBlank { match.code }} ($matchMax)", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Línea completa para esta entrega ($totalSelected de $groupNeeded)", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 } else {
                     Toast.makeText(context, "Código no encontrado: $scannedCode", Toast.LENGTH_SHORT).show()
@@ -1917,24 +1709,33 @@ fun AtencionMesonDetailScreen(
                     scanCodeInput = code
                     val match = item.products.firstOrNull { it.code.equals(code, true) || it.substitute.equals(code, true) }
                     if (match != null) {
-                        val matchKey = itemKey(match)
                         val groupKey = match.code.ifBlank { match.substitute }
-                        val group = groupedProducts.firstOrNull { it.codeKey == groupKey }
-                        val totalSelected = group?.options?.sumOf { productQuantities[itemKey(it)] ?: 0 } ?: 0
-                        val groupMax = group?.expectedQty ?: match.expectedQty
-                        val groupDelivered = group?.options?.sumOf { it.delivrdqty } ?: 0
-                        val groupNeeded = (groupMax - groupDelivered).coerceAtLeast(0)
-                        val matchMax = minOf(groupNeeded, match.actualQty)
-                        val current = productQuantities[matchKey] ?: 0
+                        val parentMatch = item.products.firstOrNull { (it.code == groupKey || it.substitute.isBlank()) && it.code == groupKey }
+                        val isMatchNoRetira = match.backorder == -1 || (parentMatch != null && parentMatch.backorder == -1)
 
-                        if (totalSelected < groupNeeded && current < matchMax) {
-                            productQuantities[matchKey] = current + 1
-                            Toast.makeText(context, "Escaneado: ${match.substitute.ifBlank { match.code }} (+1)", Toast.LENGTH_SHORT).show()
+                        if (isMatchNoRetira) {
+                            Toast.makeText(context, "El ítem ${match.substitute.ifBlank { match.code }} no se retira (No Retira)", Toast.LENGTH_LONG).show()
                             scanCodeInput = ""
-                        } else if (current >= matchMax) {
-                            Toast.makeText(context, "Stock / Máximo alcanzado para ${match.substitute.ifBlank { match.code }} ($matchMax)", Toast.LENGTH_SHORT).show()
                         } else {
-                            Toast.makeText(context, "Línea completa para esta entrega ($totalSelected de $groupNeeded)", Toast.LENGTH_SHORT).show()
+                            val matchKey = itemKey(match)
+                            val groupKey = match.code.ifBlank { match.substitute }
+                            val group = groupedProducts.firstOrNull { it.codeKey == groupKey }
+                            val totalSelected = group?.options?.sumOf { productQuantities[itemKey(it)] ?: 0 } ?: 0
+                            val groupMax = group?.expectedQty ?: match.expectedQty
+                            val groupDelivered = group?.options?.sumOf { it.delivrdqty } ?: 0
+                            val groupNeeded = (groupMax - groupDelivered).coerceAtLeast(0)
+                            val matchMax = minOf(groupNeeded, match.actualQty)
+                            val current = productQuantities[matchKey] ?: 0
+
+                            if (totalSelected < groupNeeded && current < matchMax) {
+                                productQuantities[matchKey] = current + 1
+                                Toast.makeText(context, "Escaneado: ${match.substitute.ifBlank { match.code }} (+1)", Toast.LENGTH_SHORT).show()
+                                scanCodeInput = ""
+                            } else if (current >= matchMax) {
+                                Toast.makeText(context, "Stock / Máximo alcanzado para ${match.substitute.ifBlank { match.code }} ($matchMax)", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Línea completa para esta entrega ($totalSelected de $groupNeeded)", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 },
@@ -1959,6 +1760,29 @@ fun AtencionMesonDetailScreen(
                     val totalSelectedInGroup = group.options.sumOf { productQuantities[itemKey(it)] ?: 0 }
                     val activeOptionsCount = group.options.count { (productQuantities[itemKey(it)] ?: 0) > 0 }
                     val isExpanded = expandedGroups[group.codeKey] ?: (group.options.size <= 1)
+                    val parentItemInGroup = item.products.firstOrNull { (it.code == group.codeKey || it.substitute.isBlank()) && it.code == group.codeKey }
+                        ?: group.options.firstOrNull { it.substitute.isBlank() }
+                        ?: group.options.first()
+                    val isGroupNoRetira = parentItemInGroup.backorder == -1 || group.options.any { it.backorder == -1 }
+                    val isGroupFullyDelivered = group.delivrdqty >= group.expectedQty && group.expectedQty > 0
+
+                    val badgeText = when {
+                        isGroupNoRetira -> "● No Retira"
+                        isGroupFullyDelivered -> "● Entregado"
+                        else -> "● Disponible"
+                    }
+                    val badgeBgColor = when {
+                        isGroupNoRetira -> if (isDarkTheme) Color(0xFF374151) else Color(0xFFF3F4F6)
+                        else -> if (isDarkTheme) Color(0xFF143820) else Color(0xFFE8F5E9)
+                    }
+                    val badgeBorderColor = when {
+                        isGroupNoRetira -> if (isDarkTheme) Color(0xFF6B7280) else Color(0xFFD1D5DB)
+                        else -> if (isDarkTheme) Color(0xFF22C55E) else Color(0xFF81C784)
+                    }
+                    val badgeTextColor = when {
+                        isGroupNoRetira -> if (isDarkTheme) Color(0xFF9CA3AF) else Color(0xFF4B5563)
+                        else -> if (isDarkTheme) Color(0xFF86EFAC) else Color(0xFF2E7D32)
+                    }
 
                     Card(
                         shape = RoundedCornerShape(16.dp),
@@ -1978,20 +1802,21 @@ fun AtencionMesonDetailScreen(
                             ) {
                                 Text(
                                     text = "SKU Cliente ${group.codeKey}",
-                                    fontSize = 11.sp,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = if (isDarkTheme) Color(0xFF143820) else Color(0xFFE8F5E9),
-                                    border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF22C55E) else Color(0xFF81C784))
+                                    color = badgeBgColor,
+                                    border = BorderStroke(1.dp, badgeBorderColor)
                                 ) {
                                     Text(
-                                        text = "● Disponible",
+                                        text = badgeText,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isDarkTheme) Color(0xFF86EFAC) else Color(0xFF2E7D32)
+                                        color = badgeTextColor
                                     )
                                 }
                             }
@@ -2009,25 +1834,30 @@ fun AtencionMesonDetailScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = "Pide ${group.expectedQty}",
+                                    text = "Pide ${group.expectedQty}${if (isGroupNoRetira) " (No Retira)" else ""}",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
                                     textDecoration = TextDecoration.Underline,
-                                    color = ServialRed,
-                                    modifier = Modifier.clickable { groupToEditQty = group }
+                                    color = if (isGroupNoRetira) MaterialTheme.colorScheme.onSurfaceVariant else ServialRed,
+                                    modifier = Modifier.clickable { if (!isGroupNoRetira) groupToEditQty = group }
                                 )
                             }
 
                             // Subtitle: variants count & default Serviall code
+                            val subtitleText = if (group.delivrdqty > 0) {
+                                "${group.options.size} variantes Serviall · ya entregadas ${group.delivrdqty} de ${group.expectedQty} unid."
+                            } else {
+                                "${group.options.size} variantes Serviall · por defecto ${group.options.first().code}"
+                            }
                             Text(
-                                text = "${group.options.size} variantes Serviall · por defecto ${group.options.first().code}",
+                                text = subtitleText,
                                 fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (group.delivrdqty > 0) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant
                             )
 
                             // Delivery Summary Row
-                            val groupDelivered = group.options.sumOf { it.delivrdqty }
-                            val groupNeeded = (group.expectedQty - groupDelivered).coerceAtLeast(0)
+                            val groupDelivered = group.delivrdqty
+                            val groupNeeded = if (isGroupNoRetira) 0 else (group.expectedQty - groupDelivered).coerceAtLeast(0)
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -2035,16 +1865,16 @@ fun AtencionMesonDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Se entrega con ${if (activeOptionsCount > 0) "$activeOptionsCount SKU Serviall" else "0 SKU Serviall"}",
+                                    text = if (isGroupNoRetira) "Marcado como No Retira" else if (isGroupFullyDelivered) "Línea ya entregada (${group.delivrdqty} de ${group.expectedQty})" else "Se entrega con ${if (activeOptionsCount > 0) "$activeOptionsCount SKU Serviall" else "0 SKU Serviall"}",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = if (isGroupNoRetira) MaterialTheme.colorScheme.onSurfaceVariant else if (isGroupFullyDelivered) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
                                     text = "$totalSelectedInGroup de $groupNeeded",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
-                                    color = if (totalSelectedInGroup == groupNeeded) Color(0xFF16A34A) else ServialRed
+                                    color = if (isGroupNoRetira) MaterialTheme.colorScheme.onSurfaceVariant else if (totalSelectedInGroup == groupNeeded) Color(0xFF16A34A) else ServialRed
                                 )
                             }
 
@@ -2060,6 +1890,7 @@ fun AtencionMesonDetailScreen(
                                 val prodKey = itemKey(prod)
                                 val currentQty = productQuantities[prodKey] ?: 0
                                 val isSelected = currentQty > 0
+                                val isProdNoRetira = prod.backorder == -1 || isGroupNoRetira
 
                                 val optionBg = if (isSelected) {
                                     if (isDarkTheme) Color(0xFF143820) else Color(0xFFF0FDF4)
@@ -2101,10 +1932,10 @@ fun AtencionMesonDetailScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 Text(
-                                                    text = "${prod.code} × $currentQty",
+                                                    text = "${prod.code} × $currentQty${if (isProdNoRetira) " (No Retira)" else ""}",
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 14.sp,
-                                                    color = optionTextColor
+                                                    color = if (isProdNoRetira) MaterialTheme.colorScheme.onSurfaceVariant else optionTextColor
                                                 )
                                                 if (isSelected) {
                                                     Icon(
@@ -2120,10 +1951,17 @@ fun AtencionMesonDetailScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 modifier = Modifier.padding(top = 2.dp)
                                             ) {
+                                                val isProdDelivered = (prod.delivrdqty >= prod.expectedQty && prod.expectedQty > 0) || isGroupFullyDelivered
+                                                val subtextLabel = when {
+                                                    isProdNoRetira -> "No Retira"
+                                                    isProdDelivered -> "Entregado"
+                                                    isSelected -> "escaneado / asignado"
+                                                    else -> "por escanear"
+                                                }
                                                 Text(
-                                                    text = "${if (isSelected) "escaneado / asignado" else "por escanear"}",
+                                                    text = subtextLabel,
                                                     fontSize = 11.sp,
-                                                    color = optionSubtextColor
+                                                    color = if (isProdNoRetira) MaterialTheme.colorScheme.onSurfaceVariant else if (isProdDelivered) (if (isDarkTheme) Color(0xFF86EFAC) else Color(0xFF15803D)) else optionSubtextColor
                                                 )
                                                 Text(text = "·", fontSize = 11.sp, color = optionSubtextColor)
                                                 Surface(
@@ -2154,9 +1992,9 @@ fun AtencionMesonDetailScreen(
                                             }
                                         }
 
-                                        val prodMax = minOf(groupNeeded, prod.actualQty)
-                                        val canDecrease = currentQty > 0
-                                        val canIncrease = totalSelectedInGroup < groupNeeded && currentQty < prodMax
+                                        val prodMax = if (isProdNoRetira) 0 else minOf(groupNeeded, prod.actualQty)
+                                        val canDecrease = !isProdNoRetira && currentQty > 0
+                                        val canIncrease = !isProdNoRetira && totalSelectedInGroup < groupNeeded && currentQty < prodMax
 
                                         // Plus / Minus Controls
                                         Row(
@@ -2196,7 +2034,9 @@ fun AtencionMesonDetailScreen(
                                             ) {
                                                 IconButton(
                                                     onClick = {
-                                                        if (totalSelectedInGroup >= groupNeeded) {
+                                                        if (isProdNoRetira) {
+                                                            Toast.makeText(context, "El ítem ${prod.substitute.ifBlank { prod.code }} no se retira (No Retira)", Toast.LENGTH_SHORT).show()
+                                                        } else if (totalSelectedInGroup >= groupNeeded) {
                                                             Toast.makeText(context, "Línea completa para esta entrega ($groupNeeded pend.)", Toast.LENGTH_SHORT).show()
                                                         } else if (prod.actualQty <= 0) {
                                                             Toast.makeText(context, "Sin stock disponible para ${prod.substitute.ifBlank { prod.code }} (Stock: 0)", Toast.LENGTH_SHORT).show()
@@ -2251,13 +2091,17 @@ fun AtencionMesonDetailScreen(
             Button(
                 onClick = {
                     val totalUnitsThisSession = currentProducts.sumOf { productQuantities[itemKey(it)] ?: 0 }
-                    if (totalUnitsThisSession <= 0) {
+                    if (totalUnitsThisSession < 0) {
                         Toast.makeText(context, "Seleccione al menos 1 unidad para entregar", Toast.LENGTH_SHORT).show()
                     } else {
                         val linesWithQuiebre = groupedProducts.filter { g ->
-                            val deliveredPrev = g.options.sumOf { it.delivrdqty }
+                            val parentItemInGroup = item.products.firstOrNull { (it.code == g.codeKey || it.substitute.isBlank()) && it.code == g.codeKey }
+                                ?: g.options.firstOrNull { it.substitute.isBlank() }
+                                ?: g.options.first()
+                            val isNoRetira = parentItemInGroup.backorder == -1 || g.options.any { it.backorder == -1 }
+                            val deliveredPrev = g.delivrdqty
                             val deliveredNow = g.options.sumOf { productQuantities[itemKey(it)] ?: 0 }
-                            (deliveredPrev + deliveredNow) < g.expectedQty
+                            !isNoRetira && (deliveredPrev + deliveredNow) < g.expectedQty
                         }
 
                         if (linesWithQuiebre.isNotEmpty()) {
@@ -2539,7 +2383,7 @@ private fun QuiebresDecisionScreen(
                     val deliveredNow = group.options.sumOf { productQuantities[itemKey(it)] ?: 0 }
                     val totalDelivered = deliveredPrev + deliveredNow
                     val saldo = (group.expectedQty - totalDelivered).coerceAtLeast(0)
-                    val isPartial = totalDelivered > 0
+                    val isPartial = totalDelivered >=0
                     val groupKey = group.codeKey
                     val isVuelveARetirar = vuelveARetirarMap[groupKey] ?: true
 
@@ -2834,11 +2678,14 @@ fun ConfirmarEntregaScreen(
         item.products.groupBy { it.substitute.ifBlank { it.code } }.map { (subKey, options) ->
             val groupName = options.firstOrNull { it.name.isNotBlank() }?.name ?: options.first().code
             val sumExpected = options.sumOf { it.expectedQty }
+            val sumdelivrdqty = options.sumOf { it.delivrdqty }
+            val validVariants = options.filter { it.substitute.isNotBlank() }
             ProductGroup(
                 codeKey = subKey,
                 name = groupName,
                 expectedQty = sumExpected,
-                options = options
+                delivrdqty = sumdelivrdqty,
+                options = if (validVariants.isNotEmpty()) validVariants else options
             )
         }
     }
@@ -3218,20 +3065,29 @@ fun ConfirmarEntregaScreen(
                         val signatureBase64Str = generateSignatureBase64(signaturePaths, width, height)
 
                         val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-                        val updatedProducts = item.products.map { p ->
-                            val qty = productQuantities[itemKey(p)] ?: 0
-                            val newDelivrdQty = p.delivrdqty + qty
-                            val undeliveredQty = (p.expectedQty - newDelivrdQty).coerceAtLeast(0)
-                            val groupKey = p.substitute.ifBlank { p.code }
-                            val isVuelveARetirar = vuelveARetirarMap[groupKey] ?: true
-                            val calculatedBackorder = if (isVuelveARetirar) undeliveredQty else 0
+                        val updatedProducts = item.products
+                            .filter { p ->
+                                val groupKey = p.code.ifBlank { p.substitute }
+                                val parentItemInGroup = item.products.firstOrNull { (it.code == groupKey || it.substitute.isBlank()) && it.code == groupKey }
+                                    ?: item.products.firstOrNull { it.code == groupKey }
+                                val isAlreadyNoRetira = p.backorder == -1 || (parentItemInGroup != null && parentItemInGroup.backorder == -1)
+                                !isAlreadyNoRetira
+                            }
+                            .map { p ->
+                                val qty = productQuantities[itemKey(p)] ?: 0
+                                val newDelivrdQty = p.delivrdqty + qty
+                                val undeliveredQty = (p.expectedQty - newDelivrdQty).coerceAtLeast(0)
+                                val pKey = itemKey(p)
+                                val groupKey = p.substitute.ifBlank { p.code }
+                                val isVuelveARetirar = vuelveARetirarMap[pKey] ?: vuelveARetirarMap[groupKey] ?: true
+                                val calculatedBackorder = if (isVuelveARetirar) undeliveredQty else -1
 
-                            p.copy(
-                                qttytrans = qty,
-                                delivrdqty = newDelivrdQty,
-                                backorder = calculatedBackorder
-                            )
-                        }
+                                p.copy(
+                                    qttytrans = qty,
+                                    delivrdqty = newDelivrdQty,
+                                    backorder = calculatedBackorder
+                                )
+                            }
                         val updatedItem = item.copy(
                             recipientName = recipientNameInput,
                             folioRebaja = folioRebajaInput.ifBlank { null },
@@ -3241,7 +3097,8 @@ fun ConfirmarEntregaScreen(
                             completado = 100.0,
                             products = updatedProducts,
                             deliveryTimestamp = nowStr,
-                            endtime = nowStr
+                            endtime = nowStr,
+                            deliveredBy = UserSession.username
                         )
 
                         coroutineScope.launch(Dispatchers.IO) {
@@ -3469,11 +3326,14 @@ fun SoloVerPedidoScreen(
         item.products.groupBy { it.substitute.ifBlank { it.code } }.map { (subKey, options) ->
             val groupName = options.firstOrNull { it.name.isNotBlank() }?.name ?: options.first().code
             val sumExpected = options.sumOf { it.expectedQty }
+            val sumdelivrdqty = options.sumOf { it.delivrdqty }
+            val validVariants = options.filter { it.substitute.isNotBlank() }
             ProductGroup(
                 codeKey = subKey,
                 name = groupName,
                 expectedQty = sumExpected,
-                options = options
+                delivrdqty = sumdelivrdqty,
+                options = if (validVariants.isNotEmpty()) validVariants else options
             )
         }
     }
@@ -3610,7 +3470,8 @@ fun SoloVerPedidoScreen(
                             ) {
                                 Text(
                                     text = "SKU Cliente ${group.codeKey}",
-                                    fontSize = 11.sp,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
 
@@ -3684,15 +3545,16 @@ fun SoloVerPedidoScreen(
                             }
 
                             // Subtitle: SKU cliente, Stock, and homólogos
+                            val deliveredText = if (group.delivrdqty > 0) " · Entregadas ${group.delivrdqty} de $expectedQty" else ""
                             val subtitleText = when {
                                 actualStock >= expectedQty -> {
-                                    "SKU cliente $mainSub · Stock $actualStock ${if (group.options.size > 1) "· ${group.options.size} homólogos" else ""}"
+                                    "SKU cliente $mainSub · Stock $actualStock ${if (group.options.size > 1) "· ${group.options.size} homólogos" else ""}$deliveredText"
                                 }
                                 actualStock == 0 -> {
-                                    "SKU cliente $mainSub · Stock 0"
+                                    "SKU cliente $mainSub · Stock 0$deliveredText"
                                 }
                                 else -> {
-                                    "SKU cliente $mainSub · Stock $actualStock · alcanza para $actualStock de $expectedQty"
+                                    "SKU cliente $mainSub · Stock $actualStock · alcanza para $actualStock de $expectedQty$deliveredText"
                                 }
                             }
 

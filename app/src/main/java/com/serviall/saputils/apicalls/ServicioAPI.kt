@@ -85,6 +85,12 @@ interface ServicioAPI {
         @Query("code") code: String,
         @Query("whscode") whscode: String
     ): String
+    @POST("checkCode")
+    suspend fun checkCode(
+        @Header("Authorization") token: String,
+        @Query("code") code: String,
+        @Query("whscode") whscode: String
+    ): String
     @POST("getGroupByCliCod")
     suspend fun getGroupByCliCod(
         @Header("Authorization") token: String,
