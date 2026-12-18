@@ -149,6 +149,18 @@ private fun ModoCargaReservaDialog(
     )
 }
 
+private fun isSameStatus(s1: ItemStatus?, s2: ItemStatus?): Boolean {
+    if (s1 == null || s2 == null) return s1 == s2
+    if (s1 == s2) return true
+    val p1 = s1 == ItemStatus.PENDIENTE || s1 == ItemStatus.PENDING
+    val p2 = s2 == ItemStatus.PENDIENTE || s2 == ItemStatus.PENDING
+    if (p1 && p2) return true
+    val e1 = s1 == ItemStatus.ENTREGADO || s1 == ItemStatus.COMPLETED
+    val e2 = s2 == ItemStatus.ENTREGADO || s2 == ItemStatus.COMPLETED
+    if (e1 && e2) return true
+    return false
+}
+
 @Composable
 fun AtencionMesonScreen(
     activeWarehouse: String,
@@ -312,10 +324,10 @@ fun AtencionMesonScreen(
                     item.number.contains(searchQuery, ignoreCase = true) ||
                     item.id.contains(searchQuery, ignoreCase = true) ||
                     item.client.contains(searchQuery, ignoreCase = true) ||
-                    item.products.any { p -> p.code.contains(searchQuery, ignoreCase = true) || p.substitute.contains(searchQuery, ignoreCase = true) }
+                    item.tipo.contains(searchQuery, ignoreCase = true) ||
+                    item.products.any { p -> p.code.contains(searchQuery, ignoreCase = true) || p.substitute.contains(searchQuery, ignoreCase = true) || p.name.contains(searchQuery, ignoreCase = true) }
 
-            val statusToMatch = item.effectiveStatus
-            val matchesStatus = selectedStatusFilter == null || statusToMatch == selectedStatusFilter
+            val matchesStatus = selectedStatusFilter == null || isSameStatus(item.effectiveStatus, selectedStatusFilter)
 
             matchesSearch && matchesStatus
         }
@@ -472,21 +484,29 @@ fun AtencionMesonScreen(
 
 
 
-        // Status Filter chips
+        // Status Filter chips (PENDIENTE, PARCIAL, ENTREGADO)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             FilterChip(
                 selected = selectedStatusFilter == null,
                 onClick = { selectedStatusFilter = null },
-                label = { Text("Todos Estados", fontSize = 11.sp) }
+                label = { Text("Todos", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
             )
-            listOf(ItemStatus.PARCIAL, ItemStatus.PENDIENTE, ItemStatus.ENTREGADO).forEach { status ->
+            listOf(ItemStatus.PENDIENTE, ItemStatus.PARCIAL, ItemStatus.ENTREGADO).forEach { status ->
                 FilterChip(
-                    selected = selectedStatusFilter == status,
+                    selected = selectedStatusFilter != null && isSameStatus(selectedStatusFilter, status),
                     onClick = { selectedStatusFilter = status },
-                    label = { Text(status.label, fontSize = 11.sp) }
+                    label = {
+                        val labelText = when (status) {
+                            ItemStatus.PENDIENTE -> "PENDIENTE"
+                            ItemStatus.PARCIAL -> "PARCIAL"
+                            ItemStatus.ENTREGADO -> "ENTREGADO"
+                            else -> status.label.uppercase()
+                        }
+                        Text(labelText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 )
             }
         }
